@@ -32,6 +32,8 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
   const [cameraError, setCameraError] = useState('');
   const [autoCaptureEnabled, setAutoCaptureEnabled] = useState(true);
   const [autoScanHint, setAutoScanHint] = useState('Coloca tu documento frente a la cámara...');
+  const [isMobileProd, setIsMobileProd] = useState(false);
+  const [isPortraitMobile, setIsPortraitMobile] = useState(false);
   const [availableCameras, setAvailableCameras] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const isScanningFrameRef = useRef(false);
@@ -372,7 +374,33 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen || capturedImage || cameraError || !autoCaptureEnabled) return;
+    if (typeof window === 'undefined') return;
+    const checkOrientation = () => {
+      const mobile =
+        /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
+        (window.matchMedia && window.matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0);
+      const host = window.location.hostname;
+      const isProd = host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
+      const activeMobileProd = mobile && isProd;
+      setIsMobileProd(activeMobileProd);
+      setIsPortraitMobile(activeMobileProd && window.innerHeight > window.innerWidth);
+    };
+    checkOrientation();
+    window.addEventListener('resize', checkOrientation);
+    window.addEventListener('orientationchange', checkOrientation);
+    return () => {
+      window.removeEventListener('resize', checkOrientation);
+      window.removeEventListener('orientationchange', checkOrientation);
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !isMobileProd || !isPortraitMobile || capturedImage || !ttsSupported) return;
+    speak('Por favor voltea tu teléfono en posición horizontal para tomar la fotografía del documento.');
+  }, [isOpen, isMobileProd, isPortraitMobile, capturedImage, ttsSupported, speak]);
+
+  useEffect(() => {
+    if (!isOpen || capturedImage || cameraError || !autoCaptureEnabled || (isMobileProd && isPortraitMobile)) return;
     let cancelled = false;
     let workerInstance: { recognize: (img: string) => Promise<{ data?: { text?: string } }>; terminate: () => Promise<unknown> } | null = null;
     let intervalId: ReturnType<typeof setInterval> | null = null;
@@ -473,7 +501,7 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
         void workerInstance.terminate().catch(() => {});
       }
     };
-  }, [isOpen, capturedImage, cameraError, autoCaptureEnabled, mode]);
+  }, [isOpen, capturedImage, cameraError, autoCaptureEnabled, mode, isMobileProd, isPortraitMobile]);
 
   useEffect(() => {
     if (isOpen) {
@@ -626,7 +654,7 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
       aria-label="Captura experimental de documento por fotografía"
       className="fixed inset-0 z-[100] flex items-start sm:items-center justify-center bg-black/85 p-4 backdrop-blur-md overflow-y-auto overscroll-contain"
     >
-      <div className="my-auto w-full max-w-xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl bg-white p-6 md:p-8 shadow-2xl border border-slate-200">
+      <div className={`my-auto w-full ${isMobileProd && !isPortraitMobile ? 'max-w-3xl' : 'max-w-xl'} max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl bg-white p-5 md:p-8 shadow-2xl border border-slate-200`}>
         <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-4">
           <span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-black text-amber-900 uppercase tracking-wider">
             Versión de Prueba (Experimental)
@@ -686,8 +714,23 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
 
         {!capturedImage ? (
           <div className="space-y-4">
+            {isMobileProd && isPortraitMobile && (
+              <div className="flex items-center gap-3 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3.5 text-left">
+                <svg className="h-9 w-9 shrink-0 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 7h11a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V9a2 2 0 012-2zm15 2l3-2v10l-3-2" />
+                </svg>
+                <div>
+                  <p className="text-sm font-extrabold text-amber-950">
+                    Voltea tu teléfono en horizontal
+                  </p>
+                  <p className="text-xs text-amber-900">
+                    Gira tu celular de lado para que la credencial o constancia se lea con mayor nitidez.
+                  </p>
+                </div>
+              </div>
+            )}
             {!cameraError ? (
-              <div className="relative overflow-hidden rounded-2xl bg-black aspect-video flex items-center justify-center">
+              <div className={`relative overflow-hidden rounded-2xl bg-black ${isMobileProd && !isPortraitMobile ? 'max-h-[58vh] aspect-[16/9]' : 'aspect-video'} flex items-center justify-center`}>
                 <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
                 <div className="pointer-events-none absolute inset-4 rounded-xl border-2 border-dashed border-white/75" />
                 <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-black/75 px-3 py-1 text-xs font-bold text-white whitespace-nowrap">
