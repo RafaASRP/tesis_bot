@@ -141,25 +141,46 @@ export function useSpeechRecognition() {
           // Ignorar
         }
       }
-      const fresh = new SpeechRecognitionAPI();
-      fresh.continuous = false;
-      fresh.interimResults = true;
-      fresh.maxAlternatives = 1;
-      fresh.lang = 'es-MX';
-      attachHandlers(fresh);
-      recognitionRef.current = fresh;
-      setRecognitionInstance(fresh);
-      setTranscript('');
-      setAlternatives([]);
-      try {
-        fresh.start();
-        isActiveRef.current = true;
-        pendingStartRef.current = false;
-        setIsListening(true);
-      } catch {
-        isActiveRef.current = false;
-        setIsListening(false);
-      }
+
+      const startFreshIOS = (allowRetry: boolean) => {
+        const fresh = new SpeechRecognitionAPI();
+        fresh.continuous = false;
+        fresh.interimResults = true;
+        fresh.maxAlternatives = 1;
+        fresh.lang = 'es-MX';
+        attachHandlers(fresh);
+        if (allowRetry) {
+          const origErr = fresh.onerror;
+          fresh.onerror = () => {
+            origErr();
+            retryTimerRef.current = setTimeout(() => {
+              if (!isActiveRef.current) {
+                startFreshIOS(false);
+              }
+            }, 350);
+          };
+        }
+        recognitionRef.current = fresh;
+        setRecognitionInstance(fresh);
+        setTranscript('');
+        setAlternatives([]);
+        try {
+          fresh.start();
+          isActiveRef.current = true;
+          pendingStartRef.current = false;
+          setIsListening(true);
+        } catch {
+          isActiveRef.current = false;
+          setIsListening(false);
+          if (allowRetry) {
+            retryTimerRef.current = setTimeout(() => {
+              startFreshIOS(false);
+            }, 350);
+          }
+        }
+      };
+
+      startFreshIOS(true);
       return;
     }
 

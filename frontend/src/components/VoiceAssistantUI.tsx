@@ -482,13 +482,25 @@ export default function VoiceAssistantUI() {
               setMessages(prev => [...prev, { id: `followup-${Date.now()}`, text: followUp, sender: 'bot' }]);
               speak(followUp, () => {
                 lastProcessedRef.current = '';
-                if (sttSupported && !isMicMutedRef.current) startListening();
+                if (sttSupported && !isMicMutedRef.current) {
+                  if (isTouchDevice) {
+                    setTimeout(() => startListening(), 250);
+                  } else {
+                    startListening();
+                  }
+                }
               });
             }, 400);
             introTimersRef.current.push(tFollow);
           } else {
             lastProcessedRef.current = '';
-            if (sttSupported && !isMicMutedRef.current) startListening();
+            if (sttSupported && !isMicMutedRef.current) {
+              if (isTouchDevice) {
+                setTimeout(() => startListening(), 250);
+              } else {
+                startListening();
+              }
+            }
           }
         });
       }
