@@ -275,13 +275,36 @@ export default function VoiceAssistantUI() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   
   const { startListening, stopListening, isListening, transcript, alternatives, supported: sttSupported } = useSpeechRecognition();
-  const { speak, stop: stopSpeaking, isSpeaking } = useSpeechSynthesis();
+  const { speak, stop: stopSpeaking, unlockAudio, isSpeaking } = useSpeechSynthesis();
 
   useEffect(() => {
     const mobileOrTablet =
       /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
       (window.matchMedia && window.matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0);
     setIsTouchDevice(mobileOrTablet);
+
+    if (mobileOrTablet) {
+      try {
+        if ('caches' in window) {
+          window.caches.keys().then((names) => {
+            names.forEach((name) => {
+              window.caches.delete(name).catch(() => {});
+            });
+          }).catch(() => {});
+        }
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.getRegistrations().then((regs) => {
+            regs.forEach((reg) => {
+              reg.unregister().catch(() => {});
+            });
+          }).catch(() => {});
+        }
+        window.sessionStorage.clear();
+        window.localStorage.clear();
+      } catch {
+        // Ignorar restricciones de almacenamiento en navegador móvil
+      }
+    }
 
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const applyTheme = (dark: boolean) => {
@@ -327,6 +350,9 @@ export default function VoiceAssistantUI() {
 
   const handleSystemStart = () => {
     clearIntroTimers();
+    if (isTouchDevice) {
+      unlockAudio();
+    }
     setIsInitialized(true);
 
     const step1 =
@@ -694,9 +720,10 @@ export default function VoiceAssistantUI() {
 
   if (!isInitialized) {
     return (
-      <div
+      <button
+        type="button"
         onClick={handleSystemStart}
-        className="w-full flex flex-col items-center justify-center cursor-pointer py-6 px-4"
+        className="w-full flex flex-col items-center justify-center cursor-pointer py-6 px-4 bg-transparent border-0 appearance-none"
       >
         <div className={`p-8 md:p-12 rounded-[2.5rem] shadow-2xl flex flex-col items-center text-center max-w-xl border w-full
           ${isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
@@ -713,7 +740,7 @@ export default function VoiceAssistantUI() {
             {isTouchDevice ? 'Tocar la pantalla para Iniciar' : 'Hacer clic para Iniciar'}
           </div>
         </div>
-      </div>
+      </button>
     );
   }
 

@@ -1,5 +1,7 @@
 import VoiceAssistantUI from "@/components/VoiceAssistantUI";
 
+export const dynamic = "force-dynamic";
+
 export default function Home() {
   return (
     <div className="w-full max-w-7xl mx-auto flex flex-col items-center justify-center space-y-4 md:space-y-6 py-2 md:py-4">
