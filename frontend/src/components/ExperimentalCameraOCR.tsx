@@ -71,6 +71,22 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
           videoRef.current.srcObject = stream;
           void videoRef.current.play().catch(() => {});
         }
+        // Activar autoenfoque y exposición continua en cámaras móviles (Android / iOS) cuando esté soportado
+        try {
+          const track = stream.getVideoTracks()[0];
+          const caps = track?.getCapabilities ? (track.getCapabilities() as Record<string, unknown>) : null;
+          if (track && caps) {
+            const adv: Record<string, unknown> = {};
+            if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) adv.focusMode = 'continuous';
+            if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
+            if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
+            if (Object.keys(adv).length > 0) {
+              await track.applyConstraints({ advanced: [adv as MediaTrackConstraintSet] });
+            }
+          }
+        } catch {
+          // Ignorar si el navegador/cámara no soporta constraints avanzados
+        }
         try {
           const devices = await navigator.mediaDevices.enumerateDevices();
           const videoInputs = devices.filter((d) => d.kind === 'videoinput');
@@ -407,6 +423,7 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
     let stableGoodFrames = 0;
     let bestFrameUrl = '';
     let bestFrameScore = -1;
+    let prevMotionSample: number[] | null = null;
 
     const initAutoScan = async () => {
       try {
@@ -443,8 +460,37 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
             stableGoodFrames = 0;
             bestFrameScore = -1;
             bestFrameUrl = '';
+            prevMotionSample = null;
             setAutoScanHint(quality.reason);
             return;
+          }
+
+          // En móviles en producción, verificar estabilidad entre cuadros (evitar fotos movidas por pulso de la mano)
+          if (isMobileProd) {
+            const mw = Math.min(160, canvas.width);
+            const mh = Math.min(90, canvas.height);
+            const sx = Math.max(0, Math.floor((canvas.width - mw) / 2));
+            const sy = Math.max(0, Math.floor((canvas.height - mh) / 2));
+            const mData = ctx.getImageData(sx, sy, mw, mh).data;
+            const sample: number[] = [];
+            for (let i = 0; i < mData.length; i += 32) {
+              sample.push(0.299 * mData[i] + 0.587 * mData[i + 1] + 0.114 * mData[i + 2]);
+            }
+            if (prevMotionSample && prevMotionSample.length === sample.length) {
+              let diffSum = 0;
+              for (let k = 0; k < sample.length; k++) {
+                diffSum += Math.abs(sample[k] - prevMotionSample[k]);
+              }
+              const avgMotion = diffSum / sample.length;
+              prevMotionSample = sample;
+              if (avgMotion > 14) {
+                stableGoodFrames = 0;
+                setAutoScanHint('Mantén el teléfono firme un segundo para estabilizar...');
+                return;
+              }
+            } else {
+              prevMotionSample = sample;
+            }
           }
 
           stableGoodFrames += 1;
