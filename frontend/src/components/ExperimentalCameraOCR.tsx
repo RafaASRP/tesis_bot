@@ -33,7 +33,6 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
   const [autoCaptureEnabled, setAutoCaptureEnabled] = useState(true);
   const [autoScanHint, setAutoScanHint] = useState('Coloca tu documento frente a la cámara...');
   const [isMobileProd, setIsMobileProd] = useState(false);
-  const [isPortraitMobile, setIsPortraitMobile] = useState(false);
   const [availableCameras, setAvailableCameras] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const isScanningFrameRef = useRef(false);
@@ -140,16 +139,48 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
     }
   }, [isOpen, capturedImage]);
 
-  const handleCapturePhoto = () => {
-    if (!videoRef.current || !canvasRef.current) return;
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
+  const drawFrameToCanvas = (
+    video: HTMLVideoElement,
+    canvas: HTMLCanvasElement,
+    cropToGuide: boolean
+  ): CanvasRenderingContext2D | null => {
+    const vw = video.videoWidth || 1280;
+    const vh = video.videoHeight || 720;
+    if (!cropToGuide) {
+      canvas.width = vw;
+      canvas.height = vh;
+      const ctx = canvas.getContext('2d');
+      if (ctx) ctx.drawImage(video, 0, 0, vw, vh);
+      return ctx;
+    }
+
+    const dw = video.clientWidth || vw;
+    const dh = video.clientHeight || vh;
+    const scale = Math.max(dw / vw, dh / vh);
+    const visW = dw / scale;
+    const visH = dh / scale;
+    const visX = (vw - visW) / 2;
+    const visY = (vh - visH) / 2;
+    const sx = Math.max(0, Math.round(visX + visW * 0.06));
+    const sy = Math.max(0, Math.round(visY + visH * 0.12));
+    const sw = Math.max(100, Math.min(vw - sx, Math.round(visW * 0.88)));
+    const sh = Math.max(100, Math.min(vh - sy, Math.round(visH * 0.76)));
+    const outW = Math.max(sw, 1280);
+    const outH = Math.max(100, Math.round((sh / sw) * outW));
+    canvas.width = outW;
+    canvas.height = outH;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
+    }
+    return ctx;
+  };
+
+  const handleCapturePhoto = () => {
+    if (!videoRef.current || !canvasRef.current) return;
+    const ctx = drawFrameToCanvas(videoRef.current, canvasRef.current, isMobileProd);
+    if (ctx) {
+      const dataUrl = canvasRef.current.toDataURL('image/jpeg', 0.9);
       setCapturedImage(dataUrl);
     }
   };
@@ -391,32 +422,16 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const checkOrientation = () => {
-      const mobile =
-        /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
-        (window.matchMedia && window.matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0);
-      const host = window.location.hostname;
-      const isProd = host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
-      const activeMobileProd = mobile && isProd;
-      setIsMobileProd(activeMobileProd);
-      setIsPortraitMobile(activeMobileProd && window.innerHeight > window.innerWidth);
-    };
-    checkOrientation();
-    window.addEventListener('resize', checkOrientation);
-    window.addEventListener('orientationchange', checkOrientation);
-    return () => {
-      window.removeEventListener('resize', checkOrientation);
-      window.removeEventListener('orientationchange', checkOrientation);
-    };
+    const mobile =
+      /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
+      (window.matchMedia && window.matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0);
+    const host = window.location.hostname;
+    const isProd = host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
+    setIsMobileProd(mobile && isProd);
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || !isMobileProd || !isPortraitMobile || capturedImage || !ttsSupported) return;
-    speak('Por favor voltea tu teléfono en posición horizontal para tomar la fotografía del documento.');
-  }, [isOpen, isMobileProd, isPortraitMobile, capturedImage, ttsSupported, speak]);
-
-  useEffect(() => {
-    if (!isOpen || capturedImage || cameraError || !autoCaptureEnabled || (isMobileProd && isPortraitMobile)) return;
+    if (!isOpen || capturedImage || cameraError || !autoCaptureEnabled) return;
     let cancelled = false;
     let workerInstance: { recognize: (img: string) => Promise<{ data?: { text?: string } }>; terminate: () => Promise<unknown> } | null = null;
     let intervalId: ReturnType<typeof setInterval> | null = null;
@@ -449,11 +464,8 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
         isScanningFrameRef.current = true;
         try {
           const canvas = canvasRef.current;
-          canvas.width = video.videoWidth;
-          canvas.height = video.videoHeight;
-          const ctx = canvas.getContext('2d');
+          const ctx = drawFrameToCanvas(video, canvas, isMobileProd);
           if (!ctx) return;
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
           const quality = evaluateFrameQuality(ctx, canvas.width, canvas.height);
           if (!quality.ok) {
@@ -547,7 +559,7 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
         void workerInstance.terminate().catch(() => {});
       }
     };
-  }, [isOpen, capturedImage, cameraError, autoCaptureEnabled, mode, isMobileProd, isPortraitMobile]);
+  }, [isOpen, capturedImage, cameraError, autoCaptureEnabled, mode, isMobileProd]);
 
   useEffect(() => {
     if (isOpen) {
@@ -700,7 +712,7 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
       aria-label="Captura experimental de documento por fotografía"
       className="fixed inset-0 z-[100] flex items-start sm:items-center justify-center bg-black/85 p-4 backdrop-blur-md overflow-y-auto overscroll-contain"
     >
-      <div className={`my-auto w-full ${isMobileProd && !isPortraitMobile ? 'max-w-3xl' : 'max-w-xl'} max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl bg-white p-5 md:p-8 shadow-2xl border border-slate-200`}>
+      <div className="my-auto w-full max-w-xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl bg-white p-5 md:p-8 shadow-2xl border border-slate-200">
         <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-4">
           <span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-black text-amber-900 uppercase tracking-wider">
             Versión de Prueba (Experimental)
@@ -760,25 +772,14 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
 
         {!capturedImage ? (
           <div className="space-y-4">
-            {isMobileProd && isPortraitMobile && (
-              <div className="flex items-center gap-3 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3.5 text-left">
-                <svg className="h-9 w-9 shrink-0 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 7h11a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V9a2 2 0 012-2zm15 2l3-2v10l-3-2" />
-                </svg>
-                <div>
-                  <p className="text-sm font-extrabold text-amber-950">
-                    Voltea tu teléfono en horizontal
-                  </p>
-                  <p className="text-xs text-amber-900">
-                    Gira tu celular de lado para que la credencial o constancia se lea con mayor nitidez.
-                  </p>
-                </div>
-              </div>
-            )}
             {!cameraError ? (
-              <div className={`relative overflow-hidden rounded-2xl bg-black ${isMobileProd && !isPortraitMobile ? 'max-h-[58vh] aspect-[16/9]' : 'aspect-video'} flex items-center justify-center`}>
+              <div className="relative overflow-hidden rounded-2xl bg-black aspect-video flex items-center justify-center">
                 <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
-                <div className="pointer-events-none absolute inset-4 rounded-xl border-2 border-dashed border-white/75" />
+                {isMobileProd ? (
+                  <div className="pointer-events-none absolute inset-x-[6%] inset-y-[12%] rounded-xl border-2 border-dashed border-emerald-400 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]" />
+                ) : (
+                  <div className="pointer-events-none absolute inset-4 rounded-xl border-2 border-dashed border-white/75" />
+                )}
                 <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-black/75 px-3 py-1 text-xs font-bold text-white whitespace-nowrap">
                   {autoCaptureEnabled ? autoScanHint : 'Captura automática pausada'}
                 </div>
