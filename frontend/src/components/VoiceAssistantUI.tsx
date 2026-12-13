@@ -579,7 +579,7 @@ export default function VoiceAssistantUI() {
     } finally {
       setIsProcessing(false);
     }
-  }, [clearIntroTimers, returnToMainScreen, stopSpeaking, speak, sttSupported, startListening]);
+  }, [clearIntroTimers, returnToMainScreen, stopSpeaking, speak, sttSupported, startListening, isTouchDevice]);
 
   const handleSUSSubmit = async (scores: number[]) => {
     if (!sessionIdRef.current) {
