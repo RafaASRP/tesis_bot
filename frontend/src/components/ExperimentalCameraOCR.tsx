@@ -574,9 +574,15 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
     }
   }, [isOpen, ttsSupported, sttSupported, extractedData, capturedImage, isProcessing, statusMessage, speak, startListening]);
 
+  const wasListeningRef = useRef(false);
+
   // Escuchar respuesta por voz: confirmar ("sí", "es correcta") o retomar ("no", "tomar otra")
   useEffect(() => {
-    if (!isOpen || !isListening || !transcript.trim()) return;
+    if (isListening) {
+      wasListeningRef.current = true;
+    }
+    const endedWithTranscript = !isListening && wasListeningRef.current && transcript.trim().length > 0;
+    if (!isOpen || (!isListening && !endedWithTranscript) || !transcript.trim()) return;
     if (voiceActionTimerRef.current) clearTimeout(voiceActionTimerRef.current);
 
     const low = transcript.toLowerCase().trim();
@@ -587,12 +593,14 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
 
     if (wantsRetake) {
       voiceActionTimerRef.current = setTimeout(() => {
+        wasListeningRef.current = false;
         handleRetakePhoto();
-      }, 450);
+      }, endedWithTranscript ? 120 : 450);
     } else if (wantsConfirm && extractedData) {
       voiceActionTimerRef.current = setTimeout(() => {
+        wasListeningRef.current = false;
         handleUseExtracted();
-      }, 450);
+      }, endedWithTranscript ? 120 : 450);
     }
 
     return () => {

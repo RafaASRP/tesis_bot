@@ -266,6 +266,7 @@ export default function VoiceAssistantUI() {
   const taskStartRef = useRef<number>(Date.now());
   const errorCountRef = useRef<number>(0);
   const lastProcessedRef = useRef("");
+  const wasListeningRef = useRef(false);
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const introTimersRef = useRef<NodeJS.Timeout[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -519,7 +520,13 @@ export default function VoiceAssistantUI() {
   };
 
   useEffect(() => {
-    if (isListening && transcript) {
+    if (isListening) {
+      wasListeningRef.current = true;
+    }
+    const iosEndedWithTranscript =
+      isTouchDevice && !isListening && wasListeningRef.current && transcript.trim().length > 0 && !isMicMutedRef.current;
+
+    if ((isListening && transcript) || iosEndedWithTranscript) {
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
       const lastBotMsg =
         messages.length > 0 && messages[messages.length - 1].sender === 'bot'
@@ -533,12 +540,24 @@ export default function VoiceAssistantUI() {
       const expectsCurpNow = /18\s+caracteres|clave\s+curp/i.test(lastBotMsg);
       const compactCurpSoFar = rawText.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
       const hasFullCurpNow = expectsCurpNow && /[A-Z]{4}\d{6}[HMX][A-Z]{5}[A-Z0-9]\d/.test(compactCurpSoFar);
-      const waitMs = hasSendTrigger ? 250 : hasFullCurpNow ? 900 : isShortConfirm ? 450 : isSpellingMode ? 4800 : 1400;
+      const waitMs = iosEndedWithTranscript
+        ? 120
+        : hasSendTrigger
+        ? 250
+        : hasFullCurpNow
+        ? 900
+        : isShortConfirm
+        ? 450
+        : isSpellingMode
+        ? 4800
+        : 1400;
 
       silenceTimerRef.current = setTimeout(() => {
+        wasListeningRef.current = false;
         const cleanedRaw = rawText.replace(/\b(listo|enviar|terminé|termine)\s*$/i, '').trim();
         const finalText = smartFormatVoiceTranscript(cleanedRaw, isSpellingMode);
         if (finalText.length > 0 && finalText !== lastProcessedRef.current && !isProcessing) {
+          lastProcessedRef.current = finalText;
           stopListening();
           const base = textInput.trim();
           const combined = base ? (isSpellingMode ? `${base}${finalText}` : `${base} ${finalText}`) : finalText;
@@ -550,7 +569,7 @@ export default function VoiceAssistantUI() {
     return () => {
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     };
-  }, [transcript, alternatives, messages, textInput, isListening, isProcessing, isSpellingMode, stopListening, procesarPeticionBackend]);
+  }, [transcript, alternatives, messages, textInput, isListening, isProcessing, isSpellingMode, isTouchDevice, stopListening, procesarPeticionBackend]);
 
   const handleMicToggle = () => {
     if (isSpeaking) stopSpeaking();
