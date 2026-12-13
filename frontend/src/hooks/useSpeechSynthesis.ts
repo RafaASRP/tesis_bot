@@ -8,6 +8,7 @@ export const useSpeechSynthesis = () => {
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const isMobileRef = useRef(false);
+  const cleanupWatchdogRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     // Verificación segura para evitar errores de SSR en Next.js
@@ -22,36 +23,17 @@ export const useSpeechSynthesis = () => {
       return () => {
         window.speechSynthesis.removeEventListener?.("voiceschanged", warmVoices);
         if (timerRef.current) clearTimeout(timerRef.current);
+        cleanupWatchdogRef.current?.();
       };
     }
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
+      cleanupWatchdogRef.current?.();
     };
   }, []);
 
   const unlockAudio = useCallback(() => {
     if (typeof window === "undefined") return;
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        if (ctx.state === "suspended") {
-          ctx.resume().catch(() => {});
-        }
-        const buf = ctx.createBuffer(1, 1, 22050);
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(ctx.destination);
-        src.start(0);
-        setTimeout(() => {
-          ctx.close().catch(() => {});
-        }, 250);
-      }
-    } catch {
-      // Ignorar si AudioContext no está disponible
-    }
     try {
       if ("speechSynthesis" in window && window.speechSynthesis.paused) {
         window.speechSynthesis.resume();
@@ -83,6 +65,8 @@ export const useSpeechSynthesis = () => {
     if (typeof window === "undefined" || !("speechSynthesis" in window) || !text?.trim()) return;
 
     if (timerRef.current) clearTimeout(timerRef.current);
+    cleanupWatchdogRef.current?.();
+    cleanupWatchdogRef.current = null;
 
     const runSpeak = () => {
       const utterance = new SpeechSynthesisUtterance(text);
@@ -93,21 +77,41 @@ export const useSpeechSynthesis = () => {
       utterance.volume = 1.0;
 
       let callbackFired = false;
+      let pollInterval: ReturnType<typeof setInterval> | null = null;
+      let maxTimeout: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanupWatchdogs = () => {
+        if (pollInterval) {
+          clearInterval(pollInterval);
+          pollInterval = null;
+        }
+        if (maxTimeout) {
+          clearTimeout(maxTimeout);
+          maxTimeout = null;
+        }
+      };
+
+      cleanupWatchdogRef.current = cleanupWatchdogs;
+
       const fireEndOnce = () => {
         if (callbackFired) return;
         callbackFired = true;
+        cleanupWatchdogs();
+        setIsSpeaking(false);
         onEndCallback?.();
       };
 
       utterance.onstart = () => setIsSpeaking(true);
       utterance.onend = () => {
-        setIsSpeaking(false);
         fireEndOnce();
       };
       utterance.onerror = (ev) => {
-        setIsSpeaking(false);
         const errCode = (ev as unknown as { error?: string })?.error;
-        if (errCode === "canceled" || errCode === "interrupted") return;
+        if (errCode === "canceled" || errCode === "interrupted") {
+          cleanupWatchdogs();
+          setIsSpeaking(false);
+          return;
+        }
         fireEndOnce();
       };
 
@@ -116,12 +120,28 @@ export const useSpeechSynthesis = () => {
         window.speechSynthesis.resume();
       }
       window.speechSynthesis.speak(utterance);
+
+      if (isMobileRef.current) {
+        const startedAt = Date.now();
+        pollInterval = setInterval(() => {
+          if (callbackFired) return;
+          if (Date.now() - startedAt < 1200) return;
+          if (!window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+            fireEndOnce();
+          }
+        }, 350);
+
+        const maxMs = Math.max(4500, Math.min(28000, text.length * 130 + 3000));
+        maxTimeout = setTimeout(() => {
+          fireEndOnce();
+        }, maxMs);
+      }
     };
 
     if (isMobileRef.current) {
       if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
         window.speechSynthesis.cancel();
-        timerRef.current = setTimeout(runSpeak, 60);
+        timerRef.current = setTimeout(runSpeak, 120);
       } else {
         runSpeak();
       }
@@ -135,6 +155,8 @@ export const useSpeechSynthesis = () => {
   const stop = useCallback(() => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     if (timerRef.current) clearTimeout(timerRef.current);
+    cleanupWatchdogRef.current?.();
+    cleanupWatchdogRef.current = null;
     window.speechSynthesis.cancel();
     setIsSpeaking(false);
   }, []);
