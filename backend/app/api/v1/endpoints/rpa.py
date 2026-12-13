@@ -964,6 +964,9 @@ async def remote_click(payload: _RemoteClickReq) -> dict[str, Any]:
     if not page or page.is_closed():
         return {"ok": False}
     try:
+        # Movimiento humano previo para que reCAPTCHA v2 Invisible registre eventos mousemove
+        await page.mouse.move(payload.x, payload.y, steps=10)
+        await page.wait_for_timeout(60)
         await page.mouse.click(payload.x, payload.y)
         return {"ok": True}
     except Exception as e:

@@ -321,6 +321,18 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     };
   }, [isOpen, currentState, rpaPayload]);
 
+  const fetchRemoteViewOnce = async () => {
+    const sid = (rpaPayload?.session_id as string) || 'default_session';
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/rpa/remote/view?session_id=${encodeURIComponent(sid)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setRemoteViewImage(data?.active && data?.image ? String(data.image) : null);
+    } catch {
+      // Ignorar errores transitorios de polling
+    }
+  };
+
   const handleRemoteImageClick = async (e: React.MouseEvent<HTMLImageElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
@@ -333,6 +345,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: sid, x, y }),
       });
+      await fetchRemoteViewOnce();
     } catch {
       // Ignorar
     }
@@ -349,6 +362,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: sid, text: textToSend, press_enter: false }),
       });
+      await fetchRemoteViewOnce();
     } catch {
       // Ignorar
     }
@@ -362,6 +376,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: sid, key }),
       });
+      await fetchRemoteViewOnce();
     } catch {
       // Ignorar
     }
@@ -375,6 +390,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: sid, delta_y: deltaY }),
       });
+      await fetchRemoteViewOnce();
     } catch {
       // Ignorar
     }
