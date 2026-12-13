@@ -8,7 +8,6 @@ export const useSpeechSynthesis = () => {
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const isMobileRef = useRef(false);
-  const unlockedRef = useRef(false);
 
   useEffect(() => {
     // Verificación segura para evitar errores de SSR en Next.js
@@ -17,28 +16,7 @@ export const useSpeechSynthesis = () => {
       isMobileRef.current =
         /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
         (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-
-      // Cargar voces y desbloquear audio TTS en el primer toque en móviles/iOS
       window.speechSynthesis.getVoices();
-      const unlockOnTouch = () => {
-        if (unlockedRef.current || !isMobileRef.current) return;
-        unlockedRef.current = true;
-        try {
-          const silent = new SpeechSynthesisUtterance(" ");
-          silent.volume = 0;
-          silent.lang = "es-MX";
-          window.speechSynthesis.speak(silent);
-        } catch {
-          // Ignorar
-        }
-      };
-      window.addEventListener("touchstart", unlockOnTouch, { passive: true, once: true });
-      window.addEventListener("click", unlockOnTouch, { passive: true, once: true });
-      return () => {
-        window.removeEventListener("touchstart", unlockOnTouch);
-        window.removeEventListener("click", unlockOnTouch);
-        if (timerRef.current) clearTimeout(timerRef.current);
-      };
     }
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
@@ -65,14 +43,23 @@ export const useSpeechSynthesis = () => {
       utterance.pitch = 1.0;
       utterance.volume = 1.0;
 
+      let callbackFired = false;
+      const fireEndOnce = () => {
+        if (callbackFired) return;
+        callbackFired = true;
+        onEndCallback?.();
+      };
+
       utterance.onstart = () => setIsSpeaking(true);
       utterance.onend = () => {
         setIsSpeaking(false);
-        onEndCallback?.();
+        fireEndOnce();
       };
-      utterance.onerror = () => {
+      utterance.onerror = (ev) => {
         setIsSpeaking(false);
-        onEndCallback?.();
+        const errCode = (ev as unknown as { error?: string })?.error;
+        if (errCode === "canceled" || errCode === "interrupted") return;
+        fireEndOnce();
       };
 
       utteranceRef.current = utterance;
@@ -85,8 +72,10 @@ export const useSpeechSynthesis = () => {
     if (isMobileRef.current) {
       if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
         window.speechSynthesis.cancel();
+        timerRef.current = setTimeout(runSpeak, 60);
+      } else {
+        runSpeak();
       }
-      runSpeak();
     } else {
       window.speechSynthesis.cancel();
       // En Chrome/macOS se requiere un breve retardo tras cancel() para que speak() no sea descartado

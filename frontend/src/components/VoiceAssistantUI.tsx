@@ -345,7 +345,13 @@ export default function VoiceAssistantUI() {
           const t2 = setTimeout(() => {
             setMessages((prev) => [...prev, { id: 'intro-3', text: step3, sender: 'bot' }]);
             speak(step3, () => {
-              if (sttSupported && !isMicMutedRef.current) startListening();
+              if (sttSupported && !isMicMutedRef.current) {
+                if (isTouchDevice) {
+                  setTimeout(() => startListening(), 250);
+                } else {
+                  startListening();
+                }
+              }
             });
           }, 450);
           introTimersRef.current.push(t2);
