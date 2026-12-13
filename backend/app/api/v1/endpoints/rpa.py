@@ -937,20 +937,24 @@ class _RemoteScrollReq(BaseModel):
 
 
 @router.get("/remote/view", summary="Captura en vivo de la página Playwright activa en producción")
-async def get_remote_view(session_id: str = "default_session") -> dict[str, Any]:
+async def get_remote_view(session_id: str = "default_session", mobile: int = 0) -> dict[str, Any]:
     import base64
     sid = session_id or "default_session"
     page = REMOTE_VIEW_PAGES.get(sid) or REMOTE_VIEW_PAGES.get("default_session")
     if not page or page.is_closed() or REMOTE_VIEW_HIDDEN.get(sid):
         return {"active": False}
     try:
-        img_bytes = await page.screenshot(type="jpeg", quality=68)
+        target_w, target_h = (430, 760) if mobile else (1280, 800)
+        cur_vp = page.viewport_size
+        if not cur_vp or cur_vp.get("width") != target_w or cur_vp.get("height") != target_h:
+            await page.set_viewport_size({"width": target_w, "height": target_h})
+        img_bytes = await page.screenshot(type="jpeg", quality=70)
         b64 = base64.b64encode(img_bytes).decode("ascii")
         return {
             "active": True,
             "image": f"data:image/jpeg;base64,{b64}",
-            "width": 1280,
-            "height": 800,
+            "width": target_w,
+            "height": target_h,
             "url": page.url,
         }
     except Exception:
@@ -965,9 +969,10 @@ async def remote_click(payload: _RemoteClickReq) -> dict[str, Any]:
         return {"ok": False}
     try:
         # Movimiento humano previo para que reCAPTCHA v2 Invisible registre eventos mousemove
-        await page.mouse.move(payload.x, payload.y, steps=10)
-        await page.wait_for_timeout(60)
+        await page.mouse.move(payload.x, payload.y, steps=12)
+        await page.wait_for_timeout(80)
         await page.mouse.click(payload.x, payload.y)
+        await page.wait_for_timeout(120)
         return {"ok": True}
     except Exception as e:
         return {"ok": False, "error": str(e)}

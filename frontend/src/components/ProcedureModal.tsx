@@ -58,7 +58,10 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
   const [needsImssReportType, setNeedsImssReportType] = useState(false);
   const [selectedImssReportType, setSelectedImssReportType] = useState<'simple' | 'detallado'>('simple');
   const [remoteViewImage, setRemoteViewImage] = useState<string | null>(null);
+  const [remoteViewDims, setRemoteViewDims] = useState<{ width: number; height: number }>({ width: 1280, height: 800 });
   const [remoteTextInput, setRemoteTextInput] = useState('');
+  const remoteTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const remoteWheelTimerRef = useRef<number>(0);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [llaveCurpInput, setLlaveCurpInput] = useState('');
   const [llaveCurpConfirmStep, setLlaveCurpConfirmStep] = useState(false);
@@ -298,14 +301,22 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     }
     let stopped = false;
     const sid = (rpaPayload?.session_id as string) || 'default_session';
+    const mobileFlag = isMobileDevice() ? 1 : 0;
     const pollView = async () => {
       if (stopped) return;
       try {
-        const res = await fetch(`${getApiBaseUrl()}/rpa/remote/view?session_id=${encodeURIComponent(sid)}`);
+        const res = await fetch(`${getApiBaseUrl()}/rpa/remote/view?session_id=${encodeURIComponent(sid)}&mobile=${mobileFlag}`);
         if (!res.ok) return;
         const data = await res.json();
         if (!stopped) {
-          setRemoteViewImage(data?.active && data?.image ? String(data.image) : null);
+          if (data?.active && data?.image) {
+            setRemoteViewImage(String(data.image));
+            if (data.width && data.height) {
+              setRemoteViewDims({ width: Number(data.width), height: Number(data.height) });
+            }
+          } else {
+            setRemoteViewImage(null);
+          }
         }
       } catch {
         // Ignorar errores transitorios de polling
@@ -323,21 +334,28 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
 
   const fetchRemoteViewOnce = async () => {
     const sid = (rpaPayload?.session_id as string) || 'default_session';
+    const mobileFlag = isMobileDevice() ? 1 : 0;
     try {
-      const res = await fetch(`${getApiBaseUrl()}/rpa/remote/view?session_id=${encodeURIComponent(sid)}`);
+      const res = await fetch(`${getApiBaseUrl()}/rpa/remote/view?session_id=${encodeURIComponent(sid)}&mobile=${mobileFlag}`);
       if (!res.ok) return;
       const data = await res.json();
-      setRemoteViewImage(data?.active && data?.image ? String(data.image) : null);
+      if (data?.active && data?.image) {
+        setRemoteViewImage(String(data.image));
+        if (data.width && data.height) {
+          setRemoteViewDims({ width: Number(data.width), height: Number(data.height) });
+        }
+      } else {
+        setRemoteViewImage(null);
+      }
     } catch {
       // Ignorar errores transitorios de polling
     }
   };
 
-  const handleRemoteImageClick = async (e: React.MouseEvent<HTMLImageElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
+  const sendRemoteClickAt = async (clientX: number, clientY: number, rect: DOMRect) => {
     if (!rect.width || !rect.height) return;
-    const x = ((e.clientX - rect.left) / rect.width) * 1280;
-    const y = ((e.clientY - rect.top) / rect.height) * 800;
+    const x = ((clientX - rect.left) / rect.width) * remoteViewDims.width;
+    const y = ((clientY - rect.top) / rect.height) * remoteViewDims.height;
     const sid = (rpaPayload?.session_id as string) || 'default_session';
     try {
       await fetch(`${getApiBaseUrl()}/rpa/remote/click`, {
@@ -348,6 +366,37 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       await fetchRemoteViewOnce();
     } catch {
       // Ignorar
+    }
+  };
+
+  const handleRemoteImageClick = async (e: React.MouseEvent<HTMLImageElement>) => {
+    await sendRemoteClickAt(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
+  };
+
+  const handleRemoteImageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const now = Date.now();
+    if (now - remoteWheelTimerRef.current < 140) return;
+    remoteWheelTimerRef.current = now;
+    void handleRemoteScroll(e.deltaY);
+  };
+
+  const handleRemoteTouchStart = (e: React.TouchEvent<HTMLImageElement>) => {
+    if (e.touches.length === 1) {
+      remoteTouchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    }
+  };
+
+  const handleRemoteTouchEnd = (e: React.TouchEvent<HTMLImageElement>) => {
+    const start = remoteTouchStartRef.current;
+    remoteTouchStartRef.current = null;
+    if (!start || e.changedTouches.length === 0) return;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dy) > 18 && Math.abs(dy) >= Math.abs(dx)) {
+      e.preventDefault();
+      void handleRemoteScroll(-dy * 1.6);
     }
   };
 
@@ -2754,12 +2803,17 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
               <p className="text-center text-xs font-bold text-[#8A1538]">
                 Portal oficial en vivo: toca o haz clic directamente en el captcha o botón que necesites
               </p>
-              <div className="overflow-hidden rounded-2xl border-2 border-[#8A1538]/40 bg-slate-100 shadow-md">
+              <div
+                onWheel={handleRemoteImageWheel}
+                className="overflow-hidden rounded-2xl border-2 border-[#8A1538]/40 bg-slate-100 shadow-md"
+              >
                 <img
                   src={remoteViewImage}
                   alt="Vista interactiva del portal oficial"
                   onClick={(e) => void handleRemoteImageClick(e)}
-                  className="w-full h-auto cursor-pointer select-none"
+                  onTouchStart={handleRemoteTouchStart}
+                  onTouchEnd={handleRemoteTouchEnd}
+                  className="w-full h-auto cursor-pointer select-none touch-none"
                 />
               </div>
               <div className="flex flex-wrap items-center gap-2">
