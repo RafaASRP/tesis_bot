@@ -228,7 +228,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       return;
     }
 
-    if (rpaEndpoint && isMobileDevice()) {
+    if (rpaEndpoint && (isMobileDevice() || isProductionWeb())) {
       setCurrentState('mobile_browser');
       return;
     }
@@ -442,6 +442,12 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     } catch {
       // Ignorar si el navegador bloquea el portapapeles
     }
+  };
+
+  const isProductionWeb = (): boolean => {
+    if (typeof window === 'undefined') return false;
+    const host = window.location.hostname;
+    return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
   };
 
   const isMobileDevice = (): boolean => {
@@ -992,7 +998,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       speak('Conectando con el portal oficial. Por favor, mantén esta ventana abierta.');
     } else if (currentState === 'mobile_browser') {
       speak(
-        'Toca Abrir portal oficial en mi navegador para continuar tu trámite paso a paso con tus datos listos para copiar. Cuando termines, regresa a esta ventana y toca Ya terminé.',
+        'Toca Abrir portal oficial en nueva pestaña para continuar tu trámite paso a paso con tus datos listos para copiar. Cuando termines, regresa a esta pestaña y toca Ya terminé.',
         autoListen
       );
     } else if (currentState === 'error') {
@@ -3599,10 +3605,10 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                 <>
                   <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 text-left space-y-2">
                     <p className="text-xs font-bold uppercase tracking-wider text-emerald-900">
-                      Portal oficial en tu dispositivo móvil
+                      Portal oficial en nueva pestaña
                     </p>
                     <p className="text-sm text-slate-800 leading-relaxed">
-                      Toca <strong>Abrir portal oficial en mi navegador</strong> para completar tu trámite directamente en <strong>{portal.portalName}</strong>. Al terminar, regresa a esta app y presiona <strong>Ya terminé</strong>.
+                      Presiona <strong>Abrir portal oficial en nueva pestaña</strong> para completar tu trámite directamente en <strong>{portal.portalName}</strong>. Al terminar, regresa a esta pestaña y presiona <strong>Ya terminé</strong>.
                     </p>
                   </div>
 
@@ -3644,7 +3650,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                     rel="noopener noreferrer"
                     className="flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-[#8A1538] px-6 text-base font-bold text-white shadow-lg hover:bg-[#5a0c24] transition"
                   >
-                    Abrir portal oficial en mi navegador
+                    Abrir portal oficial en nueva pestaña
                   </a>
 
                   <button
