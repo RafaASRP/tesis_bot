@@ -181,6 +181,32 @@ function smartFormatVoiceTranscript(rawText: string, forceSpelling: boolean): st
       .join('');
   }
 
+  // 3b. Si STT fusionó un par de letras en una sílaba corta (ej. "Pa S T E N"), unir igual
+  if (meaningfulTokens.length >= 3) {
+    const blockedWords = new Set(['mi', 'tu', 'su', 'el', 'la', 'los', 'las', 'de', 'del', 'con', 'por', 'para', 'que', 'es', 'son', 'no', 'si', 'sí']);
+    let letterHits = 0;
+    const canJoinMixed = meaningfulTokens.every((t) => {
+      const clean = t.replace(/\.$/, '');
+      const low = clean.toLowerCase();
+      if (clean.length === 1 || /^\d+$/.test(clean) || SPANISH_SPELLING_TOKENS[low] !== undefined || low === 'espacio') {
+        if (low !== 'espacio') letterHits += 1;
+        return true;
+      }
+      return /^[a-zñáéíóúü]{2,3}$/i.test(clean) && !blockedWords.has(low);
+    });
+    if (canJoinMixed && letterHits >= 3 && letterHits * 2 >= meaningfulTokens.length) {
+      return meaningfulTokens
+        .map((tok) => {
+          const clean = tok.replace(/\.$/, '');
+          const low = clean.toLowerCase();
+          if (SPANISH_SPELLING_TOKENS[low]) return SPANISH_SPELLING_TOKENS[low];
+          if (low === 'espacio') return ' ';
+          return clean;
+        })
+        .join('');
+    }
+  }
+
   // 4. Si contiene '@' (correo), eliminar espacios indebidos en usuario y dominio sin afectar frases previas
   if (norm.includes('@')) {
     norm = norm.replace(/\s*@\s*/g, '@').replace(/\s*\.\s*/g, '.');

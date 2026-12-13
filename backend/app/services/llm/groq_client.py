@@ -239,6 +239,27 @@ def normalize_spelled_input(
         joined = "".join(mapped_tokens)
         return re.sub(r"\s+", " ", joined).strip()
 
+    # Si STT fusionó un par de letras en una sílaba corta (ej. "Pa S T E N" por "p a s t e n"),
+    # unir cuando la gran mayoría son letras individuales/nombres de letras y el resto son sílabas cortas.
+    if len(tokens) >= 3:
+        non_syllable_words = {"mi", "tu", "su", "el", "la", "los", "las", "de", "del", "con", "por", "para", "que", "es", "son", "no", "si", "sí"}
+        mapped_mixed: list[str] = []
+        letter_hits = 0
+        can_join_mixed = True
+        for tok in tokens:
+            m = _map_letter_token(tok, allow_digits=allow_digits, preserve_case=preserve_case)
+            if m is not None and (m != " " or allow_spaces):
+                mapped_mixed.append(m)
+                if m != " ":
+                    letter_hits += 1
+            elif tok.isalpha() and 2 <= len(tok) <= 3 and _strip_accents_lower(tok) not in non_syllable_words:
+                mapped_mixed.append(tok if preserve_case else tok.upper())
+            else:
+                can_join_mixed = False
+                break
+        if can_join_mixed and letter_hits >= 3 and letter_hits * 2 >= len(tokens):
+            return re.sub(r"\s+", " ", "".join(mapped_mixed)).strip()
+
     return text_proc
 
 
