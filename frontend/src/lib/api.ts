@@ -22,6 +22,11 @@ export const getEphemeralSessionId = (): string => {
   return inMemorySessionId;
 };
 
+export const rotateEphemeralSessionId = (): string => {
+  inMemorySessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return inMemorySessionId;
+};
+
 export const resetChatSession = (sessionId: string): void => {
   if (typeof window === 'undefined' || !sessionId) return;
   const url = `${getApiBaseUrl()}/chat/reset`;

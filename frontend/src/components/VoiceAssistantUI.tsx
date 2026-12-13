@@ -6,6 +6,7 @@ import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
 import {
   sendChatMessage,
   getEphemeralSessionId,
+  rotateEphemeralSessionId,
   resetChatSession,
   sendTelemetryMetrics,
   submitSUSSurvey,
@@ -267,6 +268,7 @@ export default function VoiceAssistantUI() {
   const errorCountRef = useRef<number>(0);
   const lastProcessedRef = useRef("");
   const wasListeningRef = useRef(false);
+  const hiddenAtRef = useRef<number | null>(null);
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const introTimersRef = useRef<NodeJS.Timeout[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -358,17 +360,58 @@ export default function VoiceAssistantUI() {
 
   const returnToMainScreen = useCallback(() => {
     clearIntroTimers();
+    stopSpeaking();
     stopListening();
     if (sessionIdRef.current) {
       resetChatSession(sessionIdRef.current);
     }
-    sessionIdRef.current = getEphemeralSessionId();
+    sessionIdRef.current = rotateEphemeralSessionId();
+    try {
+      window.sessionStorage.clear();
+      window.localStorage.clear();
+    } catch {
+      // Ignorar restricciones de almacenamiento
+    }
     awaitingAnotherProcedureRef.current = false;
+    pendingChainCommandRef.current = null;
+    lastProcessedRef.current = '';
+    setShowHitlModal(false);
+    setShowCameraModal(false);
+    setShowSUSModal(false);
+    setPendingRpa(null);
+    setTextInput('');
     setIsSpellingMode(false);
     setActiveProcedure('Trámite en Curso');
     setMessages([]);
     setIsInitialized(false);
-  }, [clearIntroTimers, stopListening]);
+  }, [clearIntroTimers, stopSpeaking, stopListening]);
+
+  // En dispositivos móviles / PWA (especialmente iOS), purgar sesión y datos al salir o suspender la app
+  useEffect(() => {
+    if (!isTouchDevice) return;
+    const handlePageHide = () => {
+      returnToMainScreen();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+        if (!showCameraModal && !showHitlModal) {
+          returnToMainScreen();
+        }
+      } else if (document.visibilityState === 'visible') {
+        if (hiddenAtRef.current && Date.now() - hiddenAtRef.current > 90_000) {
+          returnToMainScreen();
+        }
+        hiddenAtRef.current = null;
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isTouchDevice, showCameraModal, showHitlModal, returnToMainScreen]);
 
   const askForAnotherProcedure = useCallback((prefixText = '') => {
     awaitingAnotherProcedureRef.current = true;
