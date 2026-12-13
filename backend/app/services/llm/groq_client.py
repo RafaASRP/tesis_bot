@@ -1173,6 +1173,21 @@ def _process_chat_turn_core(messages_history: list, session_id: str = "default_s
                     "is_fallback": used_fallback,
                     "sources": sources,
                 }
+        if re.search(
+            r"\b(hola|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|buen\s+d[ií]a|qu[eé]\s+tal|c[oó]mo\s+est[aá]s|saludos|hey)\b",
+            msg_lower,
+        ):
+            return {
+                "reply": (
+                    "¡Hola! Qué gusto saludarte. "
+                    "¿Con qué trámite te gustaría empezar hoy? Puedo ayudarte con: "
+                    "CURP, Acta de Nacimiento, Semanas Cotizadas del IMSS, Número de Seguridad Social (NSS) o Pasaporte."
+                ),
+                "detected_intent": None,
+                "required_data": [],
+                "is_fallback": True,
+                "sources": ["GovAssist Core Engine"],
+            }
         return {
             "reply": (
                 "No logré escuchar bien qué trámite necesitas. "
