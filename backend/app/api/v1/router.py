@@ -10,7 +10,9 @@ api_router = APIRouter()
 ROUTE_MODULES = {
     "chat": ("/chat", "Chat Conversacional & RAG"),
     "rpa": ("/rpa", "Automatización RPA (Playwright)"),
-    "telemetry": ("/telemetry", "Telemetría & Evaluación SUS")
+    "telemetry": ("/telemetry", "Telemetría & Evaluación SUS"),
+    "experimental_ocr": ("/experimental", "OCR Experimental (Versión de Prueba)"),
+    "stt": ("/stt", "Reconocimiento de Voz (Whisper Free Tier)"),
 }
 
 # Carga dinámica y resiliente para evitar colapsos de Uvicorn en producción

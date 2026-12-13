@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import List
+from typing import List, Optional
 
 class TelemetryPayload(BaseModel):
     session_id: str = Field(..., description="Identificador único de la sesión")
@@ -13,4 +13,18 @@ class TelemetryPayload(BaseModel):
 class SUSPayload(BaseModel):
     session_id: str = Field(..., description="Identificador único de la sesión")
     scores: List[int] = Field(..., min_length=10, max_length=10, description="10 reactivos Likert")
-    global_score: float = Field(..., ge=0.0, le=100.0, description="Puntaje global SUS (0 a 100)")
+    global_score: Optional[float] = Field(default=None, ge=0.0, le=100.0, description="Puntaje global SUS (0 a 100)")
+
+class SUSSubmissionRequest(BaseModel):
+    session_id: str = Field(..., description="Identificador único de la sesión")
+    is_pre_test: bool = Field(default=False)
+    q1: int = Field(..., ge=1, le=5)
+    q2: int = Field(..., ge=1, le=5)
+    q3: int = Field(..., ge=1, le=5)
+    q4: int = Field(..., ge=1, le=5)
+    q5: int = Field(..., ge=1, le=5)
+    q6: int = Field(..., ge=1, le=5)
+    q7: int = Field(..., ge=1, le=5)
+    q8: int = Field(..., ge=1, le=5)
+    q9: int = Field(..., ge=1, le=5)
+    q10: int = Field(..., ge=1, le=5)

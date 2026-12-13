@@ -16,7 +16,7 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   title: "GovAssist Core",
-  description: "Asistente virtual accesible para trámites federales (CURP, Acta, IMSS, Pasaporte, Cédula)",
+  description: "Asistente virtual accesible para trámites federales (CURP, Acta, IMSS, Pasaporte)",
   manifest: "/manifest.json",
 };
 

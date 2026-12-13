@@ -47,7 +47,7 @@ export const ChatContainer: React.FC = () => {
     {
       role: 'assistant',
       content:
-        'Hola. Soy GovAssist, tu asistente virtual de trámites de identidad y seguridad social. Actualmente solo puedo ayudarte con cinco trámites activos: CURP, Acta de Nacimiento, Semanas Cotizadas del IMSS, Pasaporte y Cédula Profesional. ¿En cuál de estos te puedo ayudar hoy?',
+        '¡Hola! Qué gusto saludarte. Soy GovAssist, tu asistente personal para hacer tus trámites de identidad y seguridad social de forma fácil y segura, paso a paso.\n\nHoy puedo ayudarte con cinco trámites: CURP, Acta de Nacimiento, Semanas Cotizadas del IMSS, Número de Seguridad Social (NSS) y Pasaporte. ¿Con cuál te gustaría empezar?',
     },
   ]);
   const [inputText, setInputText] = useState('');

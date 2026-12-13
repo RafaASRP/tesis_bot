@@ -3,7 +3,210 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
 import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
-import { sendChatMessage } from '../lib/api';
+import {
+  sendChatMessage,
+  getEphemeralSessionId,
+  resetChatSession,
+  sendTelemetryMetrics,
+  submitSUSSurvey,
+} from '../lib/api';
+import { ProcedureModal } from './ProcedureModal';
+import FeedbackSUS from './FeedbackSUS';
+import { ExperimentalCameraOCR } from './ExperimentalCameraOCR';
+
+const SPANISH_SPELLING_TOKENS: Record<string, string> = {
+  a: 'a', ah: 'a', be: 'b', b: 'b', 'be grande': 'b', ce: 'c', c: 'c', de: 'd', d: 'd',
+  e: 'e', eh: 'e', efe: 'f', f: 'f', ge: 'g', g: 'g', hache: 'h', ache: 'h', h: 'h',
+  i: 'i', 'i latina': 'i', jota: 'j', j: 'j', ka: 'k', k: 'k',
+  ele: 'l', l: 'l', eme: 'm', m: 'm', ene: 'n', n: 'n', 'eñe': 'ñ', ñ: 'ñ',
+  o: 'o', oh: 'o', pe: 'p', p: 'p', cu: 'q', q: 'q', erre: 'r', ere: 'r', r: 'r',
+  ese: 's', s: 's', te: 't', t: 't', u: 'u', uh: 'u', uve: 'v', ve: 'v', v: 'v', 'be chica': 'v',
+  'doble uve': 'w', 'doble u': 'w', w: 'w', equis: 'x', x: 'x',
+  ye: 'y', 'i griega': 'y', y: 'y', zeta: 'z', ceta: 'z', z: 'z',
+  cero: '0', uno: '1', dos: '2', tres: '3', cuatro: '4',
+  cinco: '5', seis: '6', siete: '7', ocho: '8', nueve: '9',
+  arroba: '@', punto: '.', guion: '-', 'guión': '-', 'guion bajo': '_',
+};
+
+function pickBestVoiceAlternative(
+  alternatives: string[],
+  fallbackTranscript: string,
+  lastBotMessage: string,
+  isSpellingMode: boolean
+): string {
+  const candidates = alternatives.length > 0 ? alternatives : [fallbackTranscript];
+  if (candidates.length <= 1) return candidates[0] || fallbackTranscript;
+
+  const botLow = lastBotMessage.toLowerCase();
+  const expectsEmail = /correo|arroba|usuario de llave/i.test(botLow);
+  const expectsConfirm = /sí o no|¿es correct[oa]|¿son correct[oa]s|¿confirmas|¿ya cuentas|¿te gustaría|¿deseas|¿necesitas|ind[ií]came si|inapam/i.test(botLow);
+  const expectsProcedure = /cuál te gustaría|qué trámite|puedo ayudarte con/i.test(botLow);
+  const expectsCurp = /curp\s+de\s+18|clave\s+curp|18\s+caracteres/i.test(botLow);
+
+  let best = candidates[0];
+  let bestScore = -1;
+
+  candidates.forEach((cand, idx) => {
+    const low = cand.toLowerCase();
+    const plain = low.replace(/[.,!¡?¿\s]+/g, ' ').trim();
+    const compactAlnum = cand.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    let score = candidates.length - idx; // leve preferencia por el ranking original de Chrome
+
+    if (expectsCurp) {
+      if (/[A-Z]{4}\d{6}[HMX][A-Z]{5}[A-Z0-9]\d/.test(compactAlnum)) score += 60;
+      else if (compactAlnum.length === 18) score += 25;
+      else if (compactAlnum.length > 14) score += compactAlnum.length;
+    }
+
+    if (expectsEmail) {
+      if (/@|\barroba\b/i.test(low)) score += 20;
+      if (/\b(?:gmail|hotmail|outlook|yahoo|live|icloud|punto\s+com)\b/i.test(low)) score += 15;
+    }
+
+    if (expectsConfirm) {
+      if (/^(?:s[ií]|no)$/.test(plain)) score += 35;
+      else if (/^(?:s[ií]|no|correcto|incorrecto|es correcto|no es correcto|ya tengo|ya cuento)\b/i.test(plain)) score += 25;
+      else if (/\b(?:s[ií]|no|correcto|incorrecto)\b/i.test(plain)) score += 15;
+    }
+
+    if (expectsProcedure) {
+      if (/\b(?:curp|acta|nacimiento|imss|semanas|nss|pasaporte|llave)\b/i.test(low)) score += 20;
+    }
+
+    if (isSpellingMode) {
+      const toks = low.split(/\s+/).filter(Boolean);
+      const letterHits = toks.filter(
+        (t) => t.length === 1 || SPANISH_SPELLING_TOKENS[t] !== undefined || t === 'espacio' || t === 'de'
+      ).length;
+      if (toks.length > 0) {
+        score += Math.round((letterHits / toks.length) * 20);
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  });
+
+  return best;
+}
+
+function smartFormatVoiceTranscript(rawText: string, forceSpelling: boolean): string {
+  let text = rawText.trim();
+  if (!text) return '';
+
+  // 1. Expandir nombres de letras antes de aplicar mayúscula/minúscula (ej. "ce mayúscula" -> "c mayúscula")
+  const letterNameEntries = Object.entries(SPANISH_SPELLING_TOKENS).filter(([, v]) => /^[a-zñ]$/i.test(v));
+  for (const [name, letter] of letterNameEntries) {
+    if (name.length > 1) {
+      text = text.replace(
+        new RegExp(`\\b${name}\\s+(?:en\\s+)?may[uú]scula\\b`, 'gi'),
+        letter.toUpperCase()
+      );
+      text = text.replace(
+        new RegExp(`\\b(?:en\\s+)?may[uú]scula\\s+${name}\\b`, 'gi'),
+        letter.toUpperCase()
+      );
+      text = text.replace(
+        new RegExp(`\\b${name}\\s+(?:en\\s+)?min[uú]scula\\b`, 'gi'),
+        letter.toLowerCase()
+      );
+      text = text.replace(
+        new RegExp(`\\b(?:en\\s+)?min[uú]scula\\s+${name}\\b`, 'gi'),
+        letter.toLowerCase()
+      );
+    }
+  }
+
+  // Manejar "X (en) mayúscula" / "(en) mayúscula X" y "X (en) minúscula"
+  text = text.replace(/\b([a-záéíóúñ])\s+(?:en\s+)?may[uú]scula\b/gi, (_, ch) => ch.toUpperCase());
+  text = text.replace(/\b(?:en\s+)?may[uú]scula\s+([a-záéíóúñ])\b/gi, (_, ch) => ch.toUpperCase());
+  text = text.replace(/\b([a-záéíóúñ])\s+(?:en\s+)?min[uú]scula\b/gi, (_, ch) => ch.toLowerCase());
+  text = text.replace(/\b(?:en\s+)?min[uú]scula\s+([a-záéíóúñ])\b/gi, (_, ch) => ch.toLowerCase());
+
+  // 2. Normalizar símbolos dictados
+  let norm = text;
+  for (const [phrase, ch] of Object.entries(SPANISH_SPELLING_TOKENS)) {
+    if (phrase.includes(' ')) {
+      norm = norm.replace(new RegExp(`\\b${phrase}\\b`, 'gi'), ` ${ch} `);
+    }
+  }
+  norm = norm
+    .replace(/\barroba\b/gi, '@')
+    .replace(/\bpunto\b/gi, '.')
+    .replace(/\bguion\b|\bguión\b/gi, '-')
+    .replace(/\basterisco\b/gi, '*')
+    .replace(/\b(?:signo\s+de\s+)?pesos\b/gi, '$');
+
+  // Si contiene analogías ("d de dedo") o frases introductorias ("te lo voy a deletrear"),
+  // preservar espacios para que el backend extraiga las letras con precisión.
+  if (/\b(?:de|como)\s+[a-záéíóúñü]+\b/i.test(norm) || /\bdeletre/i.test(norm)) {
+    return norm;
+  }
+
+  const tokens = norm.replace(/[,;:!?¿¡]/g, ' ').split(/\s+/).filter(Boolean);
+  const ignoredModifiers = new Set(['en', 'mayuscula', 'mayúscula', 'minuscula', 'minúscula', 'letra', 'numero', 'número']);
+  const meaningfulTokens = tokens.filter((t) => !ignoredModifiers.has(t.toLowerCase()));
+  const allAreSpellingTokens =
+    meaningfulTokens.length >= 2 &&
+    meaningfulTokens.every((t) => {
+      const clean = t.replace(/\.$/, '');
+      const low = clean.toLowerCase();
+      return (
+        clean.length === 1 ||
+        /^\d+$/.test(clean) ||
+        SPANISH_SPELLING_TOKENS[low] !== undefined ||
+        low === 'espacio'
+      );
+    });
+  const commonConnectorOnly = new Set(['a', 'e', 'o', 'u', 'y', 'te', 'de', 'se', 've', 'le', 'me', 'la', 'el']);
+  const hasNonConnectorSpelling = meaningfulTokens.some(
+    (t) => !commonConnectorOnly.has(t.replace(/\.$/, '').toLowerCase())
+  );
+
+  // 3. Concatenar únicamente cuando todos los tokens son letras/dígitos deletreados (nunca frases normales)
+  if ((forceSpelling && allAreSpellingTokens) || (allAreSpellingTokens && meaningfulTokens.length >= 3 && hasNonConnectorSpelling)) {
+    return meaningfulTokens
+      .map((tok) => {
+        const clean = tok.replace(/\.$/, '');
+        if (clean.length === 1 && clean === clean.toUpperCase() && /[A-ZÁÉÍÓÚÑ]/.test(clean)) {
+          return clean;
+        }
+        const low = clean.toLowerCase();
+        if (SPANISH_SPELLING_TOKENS[low]) return SPANISH_SPELLING_TOKENS[low];
+        if (low === 'espacio') return ' ';
+        return clean;
+      })
+      .join('');
+  }
+
+  // 4. Si contiene '@' (correo), eliminar espacios indebidos en usuario y dominio sin afectar frases previas
+  if (norm.includes('@')) {
+    norm = norm.replace(/\s*@\s*/g, '@').replace(/\s*\.\s*/g, '.');
+    const atIdx = norm.indexOf('@');
+    const beforeAt = norm.slice(0, atIdx);
+    const afterAt = norm.slice(atIdx).replace(/\s+/g, '');
+    const fillerMatch = beforeAt.match(/^(.*?\b(?:es|usuario|correo)\b\s+)(.+)$/i);
+    if (fillerMatch) {
+      return `${fillerMatch[1]}${fillerMatch[2].replace(/\s+/g, '')}${afterAt}`;
+    }
+    return `${beforeAt.replace(/\s+/g, '')}${afterAt}`;
+  }
+
+  return norm;
+}
+
+// Bandera para habilitar/deshabilitar fácilmente la versión de prueba de captura por foto
+const ENABLE_EXPERIMENTAL_OCR = true;
+
+const QUICK_PROCEDURES = [
+  { label: 'CURP', prompt: 'Quiero consultar mi CURP' },
+  { label: 'Acta de Nacimiento', prompt: 'Necesito tramitar mi Acta de Nacimiento' },
+  { label: 'Semanas IMSS', prompt: 'Quiero consultar mis semanas cotizadas del IMSS' },
+  { label: 'Número de Seguro Social (NSS)', prompt: 'Quiero consultar o tramitar mi Número de Seguridad Social (NSS)' },
+  { label: 'Pasaporte SRE', prompt: 'Quiero información y costos del Pasaporte' },
+];
 
 interface Message {
   id: string;
@@ -16,17 +219,38 @@ export default function VoiceAssistantUI() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [showHitlModal, setShowHitlModal] = useState(false);
+  const [showSUSModal, setShowSUSModal] = useState(false);
+  const [showCameraModal, setShowCameraModal] = useState(false);
+  const [activeProcedure, setActiveProcedure] = useState("Trámite Federal gob.mx");
+  const [pendingRpa, setPendingRpa] = useState<{
+    endpoint: string;
+    payload: Record<string, unknown>;
+  } | null>(null);
   const [isDarkMode, setIsDarkMode] = useState(false);
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
   const [textInput, setTextInput] = useState("");
+  const [isSpellingMode, setIsSpellingMode] = useState(false);
+  const [isMicMuted, setIsMicMuted] = useState(false);
+  const isMicMutedRef = useRef(false);
+  const awaitingAnotherProcedureRef = useRef(false);
   
+  const sessionIdRef = useRef<string>("");
+  const taskStartRef = useRef<number>(Date.now());
+  const errorCountRef = useRef<number>(0);
   const lastProcessedRef = useRef("");
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const introTimersRef = useRef<NodeJS.Timeout[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   
-  const { startListening, stopListening, isListening, transcript, supported: sttSupported } = useSpeechRecognition();
+  const { startListening, stopListening, isListening, transcript, alternatives, supported: sttSupported } = useSpeechRecognition();
   const { speak, stop: stopSpeaking, isSpeaking } = useSpeechSynthesis();
 
   useEffect(() => {
+    const mobileOrTablet =
+      /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
+      (window.matchMedia && window.matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0);
+    setIsTouchDevice(mobileOrTablet);
+
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const applyTheme = (dark: boolean) => {
       setIsDarkMode(dark);
@@ -49,69 +273,271 @@ export default function VoiceAssistantUI() {
     });
   };
 
+  const clearIntroTimers = useCallback(() => {
+    introTimersRef.current.forEach((t) => clearTimeout(t));
+    introTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    const handleUnloadPurge = () => {
+      if (sessionIdRef.current) {
+        resetChatSession(sessionIdRef.current);
+      }
+    };
+    window.addEventListener('pagehide', handleUnloadPurge);
+    window.addEventListener('beforeunload', handleUnloadPurge);
+    return () => {
+      window.removeEventListener('pagehide', handleUnloadPurge);
+      window.removeEventListener('beforeunload', handleUnloadPurge);
+      clearIntroTimers();
+    };
+  }, [clearIntroTimers]);
+
   const handleSystemStart = () => {
+    clearIntroTimers();
     setIsInitialized(true);
-    const greeting = "Hola. Soy GovAssist, tu asistente virtual de trámites de identidad y seguridad social. Actualmente solo puedo ayudarte con cinco trámites activos: CURP, Acta de Nacimiento, Semanas Cotizadas del IMSS, Pasaporte y Cédula Profesional. ¿En cuál de estos te puedo ayudar hoy?";
-    setMessages([{ id: '1', text: greeting, sender: 'bot' }]);
-    speak(greeting);
+
+    const step1 =
+      "¡Hola! Qué gusto saludarte. Soy GovAssist, tu asistente personal para hacer tus trámites de identidad y seguridad social de forma fácil y segura, paso a paso.";
+    const step2 =
+      "Antes de empezar, te aviso que cada vez que yo termine de hablar, tu micrófono se encenderá solo para escucharte. Si prefieres escribir, también puedes usar el teclado.";
+    const step3 =
+      "Hoy puedo ayudarte con cinco trámites: CURP, Acta de Nacimiento, Semanas Cotizadas del IMSS, Número de Seguridad Social (NSS) y Pasaporte. ¿Con cuál te gustaría empezar?";
+
+    setMessages([{ id: 'intro-1', text: step1, sender: 'bot' }]);
+
+    speak(step1, () => {
+      const t1 = setTimeout(() => {
+        setMessages((prev) => [...prev, { id: 'intro-2', text: step2, sender: 'bot' }]);
+        speak(step2, () => {
+          const t2 = setTimeout(() => {
+            setMessages((prev) => [...prev, { id: 'intro-3', text: step3, sender: 'bot' }]);
+            speak(step3, () => {
+              if (sttSupported && !isMicMutedRef.current) startListening();
+            });
+          }, 450);
+          introTimersRef.current.push(t2);
+        });
+      }, 450);
+      introTimersRef.current.push(t1);
+    });
   };
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, transcript, isProcessing]);
 
+  const returnToMainScreen = useCallback(() => {
+    clearIntroTimers();
+    stopListening();
+    if (sessionIdRef.current) {
+      resetChatSession(sessionIdRef.current);
+    }
+    sessionIdRef.current = getEphemeralSessionId();
+    awaitingAnotherProcedureRef.current = false;
+    setIsSpellingMode(false);
+    setActiveProcedure('Trámite en Curso');
+    setMessages([]);
+    setIsInitialized(false);
+  }, [clearIntroTimers, stopListening]);
+
+  const askForAnotherProcedure = useCallback((prefixText = '') => {
+    awaitingAnotherProcedureRef.current = true;
+    const question = `${prefixText}¿Necesitas realizar algún otro trámite? (CURP, Acta de Nacimiento, Semanas Cotizadas del IMSS, Número de Seguridad Social o Pasaporte). Indícame si deseas continuar con otro o no.`;
+    setMessages((prev) => [...prev, { id: `another-${Date.now()}`, text: question, sender: 'bot' }]);
+    speak(question, () => {
+      lastProcessedRef.current = '';
+      if (sttSupported && !isMicMutedRef.current) startListening();
+    });
+  }, [speak, sttSupported, startListening]);
+
   const procesarPeticionBackend = useCallback(async (texto: string) => {
     if (!texto.trim()) return;
     
-    setIsProcessing(true);
-    lastProcessedRef.current = texto;
+    if (!sessionIdRef.current) {
+      sessionIdRef.current = getEphemeralSessionId();
+    }
+
+    clearIntroTimers();
     stopSpeaking();
+
+    if (awaitingAnotherProcedureRef.current) {
+      const low = texto.toLowerCase().trim();
+      const plain = low.replace(/[.,!¡?¿\s]+/g, ' ').trim();
+      const isNo = /^(?:no|no gracias|por el momento no|es todo|ninguno|ninguna|ya no|nada mas|nada más|terminar|salir|ya es todo)$/.test(plain);
+      const isJustYes = /^(?:si|sí|claro|por supuesto|adelante|si por favor|sí por favor|otro|quiero otro)$/.test(plain);
+
+      if (isNo) {
+        returnToMainScreen();
+        speak('Con gusto, estoy aquí cuando lo necesites.');
+        return;
+      }
+
+      awaitingAnotherProcedureRef.current = false;
+      if (sessionIdRef.current) {
+        resetChatSession(sessionIdRef.current);
+      }
+      sessionIdRef.current = getEphemeralSessionId();
+
+      if (isJustYes) {
+        setMessages((prev) => [...prev, { id: Date.now().toString(), text: texto, sender: 'user' }]);
+        const promptNext = 'Con gusto. Hoy puedo ayudarte con: CURP, Acta de Nacimiento, Semanas Cotizadas del IMSS, Número de Seguridad Social (NSS) y Pasaporte. ¿Con cuál te gustaría continuar?';
+        setMessages((prev) => [...prev, { id: `next-${Date.now()}`, text: promptNext, sender: 'bot' }]);
+        speak(promptNext, () => {
+          lastProcessedRef.current = '';
+          if (sttSupported && !isMicMutedRef.current) startListening();
+        });
+        return;
+      }
+    }
     
+    lastProcessedRef.current = texto;
+    setIsProcessing(true);
     setMessages(prev => [...prev, { id: Date.now().toString(), text: texto, sender: 'user' }]);
 
     try {
-      const response = await sendChatMessage({ message: texto });
+      const response = await sendChatMessage({
+        message: texto,
+        session_id: sessionIdRef.current,
+      });
+
+      if (response.detected_intent) {
+        setActiveProcedure(`Trámite: ${response.detected_intent.toUpperCase()}`);
+      }
       
-      if (response.reply.includes("CAPTCHA") || response.reply.includes("intervención")) {
-        setShowHitlModal(true);
-        speak("Por favor, resuelve este control de seguridad del gobierno para continuar.");
-        setMessages(prev => [...prev, { id: Date.now().toString(), text: "Intervención manual requerida (CAPTCHA).", sender: 'bot' }]);
-      } else {
+      if (response.action === "open_camera" && ENABLE_EXPERIMENTAL_OCR) {
         setMessages(prev => [...prev, { id: Date.now().toString(), text: response.reply, sender: 'bot' }]);
+        setShowCameraModal(true);
         speak(response.reply);
+      } else if (
+        response.action === "execute_rpa" ||
+        response.reply.includes("CAPTCHA") ||
+        response.reply.includes("intervención") ||
+        response.reply.includes("Estamos conectando con el portal oficial de gob.mx")
+      ) {
+        setMessages(prev => [...prev, { id: Date.now().toString(), text: response.reply, sender: 'bot' }]);
+        if (response.rpa_endpoint && response.rpa_payload) {
+          setPendingRpa({
+            endpoint: response.rpa_endpoint,
+            payload: response.rpa_payload,
+          });
+        }
+        setShowHitlModal(true);
+        const hasPreGuideFlow = Boolean(response.rpa_endpoint && /^\/rpa\/(?:curp|acta$|llave-mx\/iniciar$)/i.test(response.rpa_endpoint));
+        if (!hasPreGuideFlow) {
+          speak("Conectando con el portal oficial. Cuando se abra la ventana, primero haz clic en la casilla del captcha 'No soy un robot' y después presiona el botón Buscar.");
+        }
+
+        const elapsedSeconds = Math.max(0.1, (Date.now() - taskStartRef.current) / 1000);
+        sendTelemetryMetrics({
+          session_id: sessionIdRef.current,
+          procedure_type: response.detected_intent || "curp",
+          task_time_seconds: Math.round(elapsedSeconds * 100) / 100,
+          error_count: errorCountRef.current,
+          llm_latency_ms: Math.round((response.latency_seconds ?? 0.2) * 1000),
+          success: 1,
+        }).catch(() => {});
+      } else {
+        const followUp = response.follow_up_reply?.trim();
+        const combinedForSpelling = `${response.reply} ${followUp || ''}`;
+        const expectsSpelling = /\b(?:deletrea(?:r|rla|ndo)?|18\s+caracteres|clave\s+curp|car[aá]cter\s+por\s+car[aá]cter)\b/i.test(combinedForSpelling);
+        setIsSpellingMode(expectsSpelling);
+        setMessages(prev => [...prev, { id: Date.now().toString(), text: response.reply, sender: 'bot' }]);
+        speak(response.reply, () => {
+          if (followUp) {
+            const tFollow = setTimeout(() => {
+              setMessages(prev => [...prev, { id: `followup-${Date.now()}`, text: followUp, sender: 'bot' }]);
+              speak(followUp, () => {
+                lastProcessedRef.current = '';
+                if (sttSupported && !isMicMutedRef.current) startListening();
+              });
+            }, 400);
+            introTimersRef.current.push(tFollow);
+          } else {
+            lastProcessedRef.current = '';
+            if (sttSupported && !isMicMutedRef.current) startListening();
+          }
+        });
       }
     } catch {
+      errorCountRef.current += 1;
       const errorMsg = "Tuve un problema de conexión con el servidor. Asegúrate de tener activo el backend con FastAPI.";
       setMessages(prev => [...prev, { id: Date.now().toString(), text: errorMsg, sender: 'bot' }]);
-      speak(errorMsg);
+      speak(errorMsg, () => {
+        if (sttSupported && !isMicMutedRef.current) startListening();
+      });
     } finally {
       setIsProcessing(false);
     }
-  }, [stopSpeaking, speak]);
+  }, [clearIntroTimers, returnToMainScreen, stopSpeaking, speak, sttSupported, startListening]);
+
+  const handleSUSSubmit = async (scores: number[]) => {
+    if (!sessionIdRef.current) {
+      sessionIdRef.current = getEphemeralSessionId();
+    }
+    await submitSUSSurvey(sessionIdRef.current, scores);
+    setShowSUSModal(false);
+    askForAnotherProcedure('¡Gracias por tu evaluación! ');
+  };
 
   useEffect(() => {
     if (isListening && transcript) {
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+      const lastBotMsg =
+        messages.length > 0 && messages[messages.length - 1].sender === 'bot'
+          ? messages[messages.length - 1].text
+          : '';
+      const rawText = pickBestVoiceAlternative(alternatives, transcript, lastBotMsg, isSpellingMode).trim();
+      const hasSendTrigger = /\b(listo|enviar|terminé|termine)\s*$/i.test(rawText);
+      const isShortConfirm =
+        !isSpellingMode &&
+        /^(?:s[ií]|no|correct[oa]|incorrect[oa]|es correct[oa]|no es correct[oa]|confirmar|continuar|adelante|est[aá] bien|est[aá] mal|corregir|ya tengo|ya cuento con una)[.,!¡?¿\s]*$/i.test(rawText);
+      const expectsCurpNow = /18\s+caracteres|clave\s+curp/i.test(lastBotMsg);
+      const compactCurpSoFar = rawText.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const hasFullCurpNow = expectsCurpNow && /[A-Z]{4}\d{6}[HMX][A-Z]{5}[A-Z0-9]\d/.test(compactCurpSoFar);
+      const waitMs = hasSendTrigger ? 250 : hasFullCurpNow ? 900 : isShortConfirm ? 450 : isSpellingMode ? 4800 : 1400;
+
       silenceTimerRef.current = setTimeout(() => {
-        const currentText = transcript.trim();
-        if (currentText.length > 0 && currentText !== lastProcessedRef.current && !isProcessing) {
+        const cleanedRaw = rawText.replace(/\b(listo|enviar|terminé|termine)\s*$/i, '').trim();
+        const finalText = smartFormatVoiceTranscript(cleanedRaw, isSpellingMode);
+        if (finalText.length > 0 && finalText !== lastProcessedRef.current && !isProcessing) {
           stopListening();
-          procesarPeticionBackend(currentText);
+          procesarPeticionBackend(finalText);
         }
-      }, 2500);
+      }, waitMs);
     }
     return () => {
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     };
-  }, [transcript, isListening, isProcessing, stopListening, procesarPeticionBackend]);
+  }, [transcript, alternatives, messages, isListening, isProcessing, isSpellingMode, stopListening, procesarPeticionBackend]);
 
   const handleMicToggle = () => {
     if (isSpeaking) stopSpeaking();
     if (isListening) {
       stopListening(); 
     } else {
+      if (isMicMutedRef.current) {
+        isMicMutedRef.current = false;
+        setIsMicMuted(false);
+      }
       lastProcessedRef.current = ""; 
       startListening();
+    }
+  };
+
+  const handleToggleMicMute = () => {
+    if (isMicMutedRef.current) {
+      isMicMutedRef.current = false;
+      setIsMicMuted(false);
+      if (sttSupported && !isProcessing && !isSpeaking) {
+        lastProcessedRef.current = "";
+        startListening();
+      }
+    } else {
+      isMicMutedRef.current = true;
+      setIsMicMuted(true);
+      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+      stopListening();
     }
   };
 
@@ -125,24 +551,23 @@ export default function VoiceAssistantUI() {
 
   if (!isInitialized) {
     return (
-      <div 
+      <div
         onClick={handleSystemStart}
-        className={`fixed inset-0 z-50 flex flex-col items-center justify-center transition-colors duration-500 cursor-pointer p-4
-        ${isDarkMode ? 'bg-slate-900' : 'bg-slate-50'}`}
+        className="w-full flex flex-col items-center justify-center cursor-pointer py-6 px-4"
       >
-        <div className={`p-8 md:p-12 rounded-[3rem] shadow-2xl flex flex-col items-center text-center max-w-xl border w-full
+        <div className={`p-8 md:p-12 rounded-[2.5rem] shadow-2xl flex flex-col items-center text-center max-w-xl border w-full
           ${isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
-          <div className="w-28 h-28 bg-gradient-to-br from-[#8A1538] to-[#5a0c24] rounded-[2rem] flex items-center justify-center shadow-lg shadow-[#8A1538]/40 mb-8 animate-[bounce_2s_infinite]">
-            <svg className="w-16 h-16 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="w-24 h-24 md:w-28 md:h-28 bg-gradient-to-br from-[#8A1538] to-[#5a0c24] rounded-[2rem] flex items-center justify-center shadow-lg shadow-[#8A1538]/40 mb-6 animate-[bounce_2s_infinite]">
+            <svg className="w-14 h-14 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
             </svg>
           </div>
-          <h1 className={`text-4xl font-extrabold mb-4 tracking-tight ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>GovAssist Core</h1>
-          <p className={`text-xl font-medium mb-10 leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+          <h2 className={`text-3xl md:text-4xl font-extrabold mb-3 tracking-tight ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>GovAssist Core</h2>
+          <p className={`text-lg md:text-xl font-medium mb-8 leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
             Asistente virtual de Trámites de Identidad y Seguridad Social.
           </p>
-          <div className="w-full py-6 bg-[#003B5C] text-white rounded-2xl font-bold text-2xl shadow-xl shadow-[#003B5C]/30 hover:bg-[#002a42] transition-colors">
-            Tocar la pantalla para Iniciar
+          <div className="w-full py-5 bg-[#003B5C] text-white rounded-2xl font-bold text-xl md:text-2xl shadow-xl shadow-[#003B5C]/30 hover:bg-[#002a42] transition-colors">
+            {isTouchDevice ? 'Tocar la pantalla para Iniciar' : 'Hacer clic para Iniciar'}
           </div>
         </div>
       </div>
@@ -150,26 +575,45 @@ export default function VoiceAssistantUI() {
   }
 
   return (
-    <div className={`w-full flex flex-col gap-6 font-sans transition-colors duration-500 ${isDarkMode ? 'text-slate-100' : 'text-slate-900'} pb-6 min-h-screen lg:min-h-0`}>
+    <div className={`w-full flex flex-col gap-5 font-sans transition-colors duration-500 ${isDarkMode ? 'text-slate-100' : 'text-slate-900'} pb-4`}>
       
-      <div className="w-full flex justify-end px-4 md:px-0 pt-4 lg:pt-0">
-        <button 
-          onClick={toggleTheme}
-          aria-label={isDarkMode ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
-          className={`p-3 rounded-2xl shadow-md border hover:scale-105 transition-all focus:outline-none focus:ring-4 focus:ring-[#8A1538]/50 
-            ${isDarkMode ? 'bg-[#171717] border-gray-700 text-yellow-400' : 'bg-white border-slate-200 text-slate-600'}`}
-        >
-          {isDarkMode ? (
-            <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" /></svg>
-          ) : (
-            <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" /></svg>
-          )}
-        </button>
+      <div className="w-full flex flex-wrap justify-between items-center gap-3 px-2 sm:px-0">
+        <div className="flex flex-wrap gap-2 flex-1 min-w-0" role="group" aria-label="Accesos rápidos de trámites">
+          {QUICK_PROCEDURES.map((proc) => (
+            <button
+              key={proc.label}
+              type="button"
+              disabled={isProcessing || isListening}
+              onClick={() => procesarPeticionBackend(proc.prompt)}
+              className={`px-3.5 py-2 rounded-xl font-bold text-sm md:text-base border transition-all focus:outline-none focus:ring-4 focus:ring-[#8A1538]/40 disabled:opacity-50
+                ${isDarkMode
+                  ? 'bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700'
+                  : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100 shadow-sm'}`}
+            >
+              {proc.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          <button 
+            onClick={toggleTheme}
+            aria-label={isDarkMode ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+            className={`p-3 rounded-2xl shadow-md border hover:scale-105 transition-all focus:outline-none focus:ring-4 focus:ring-[#8A1538]/50 
+              ${isDarkMode ? 'bg-[#171717] border-gray-700 text-yellow-400' : 'bg-white border-slate-200 text-slate-600'}`}
+          >
+            {isDarkMode ? (
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" /></svg>
+            ) : (
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" /></svg>
+            )}
+          </button>
+        </div>
       </div>
 
-      <div className="w-full flex flex-col lg:grid lg:grid-cols-12 gap-8 lg:h-[75vh] px-4 md:px-0">
+      <div className="w-full flex flex-col lg:grid lg:grid-cols-12 gap-6 px-2 sm:px-0 items-stretch">
         
-        <div className={`order-last lg:order-first lg:col-span-8 rounded-[2rem] shadow-xl border flex flex-col overflow-hidden transition-colors duration-500 h-[60vh] lg:h-full
+        <div className={`order-last lg:order-first lg:col-span-8 rounded-[2rem] shadow-xl border flex flex-col overflow-hidden transition-colors duration-500 h-[55vh] min-h-[380px] lg:h-[calc(100vh-270px)] lg:max-h-[680px]
           ${isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
           
           <div className={`p-5 border-b flex justify-between items-center ${isDarkMode ? 'bg-slate-900/50 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
@@ -199,7 +643,7 @@ export default function VoiceAssistantUI() {
             {isListening && transcript && (
               <div className="flex justify-end opacity-95">
                 <div className="max-w-[95%] md:max-w-[85%] p-5 md:p-6 rounded-[2rem] text-lg md:text-xl font-medium leading-relaxed bg-[#8A1538] text-white rounded-br-none italic shadow-md border border-[#5a0c24]">
-                  {transcript}
+                  {smartFormatVoiceTranscript(transcript, isSpellingMode)}
                   <span className="inline-block w-2.5 h-5 ml-2 align-middle bg-amber-400 animate-pulse rounded-full"></span>
                 </div>
               </div>
@@ -218,12 +662,12 @@ export default function VoiceAssistantUI() {
           </div>
         </div>
 
-        <div className="order-first lg:order-last lg:col-span-4 flex flex-col gap-6 w-full">
+        <div className="order-first lg:order-last lg:col-span-4 flex flex-col gap-5 w-full">
           
-          <div className={`w-full py-8 md:py-0 md:min-h-[200px] rounded-[2rem] shadow-xl border flex flex-col items-center justify-center relative overflow-hidden transition-colors duration-500 
+          <div className={`w-full py-6 px-4 rounded-[2rem] shadow-xl border flex flex-col items-center justify-center gap-4 transition-colors duration-500 
             ${isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
             
-            <div className={`absolute top-4 md:top-6 px-5 py-1.5 rounded-full text-xs md:text-sm font-black uppercase tracking-widest z-20
+            <div className={`px-5 py-1.5 rounded-full text-xs md:text-sm font-black uppercase tracking-widest
               ${isListening 
                 ? isDarkMode ? 'bg-red-900/50 text-red-300 border border-red-800' : 'bg-red-100 text-red-700 border border-red-200' 
                 : isProcessing 
@@ -232,7 +676,7 @@ export default function VoiceAssistantUI() {
               {isListening ? "Escuchando..." : isProcessing ? "Trabajando" : "Asistente Activo"}
             </div>
             
-            <div className={`relative w-40 h-40 md:w-44 md:h-44 transition-transform duration-700 mt-8 md:mt-10 ${isSpeaking ? 'scale-105' : 'scale-100 animate-[bounce_4s_infinite]'}`}>
+            <div className={`relative w-32 h-32 md:w-36 md:h-36 transition-transform duration-700 ${isSpeaking ? 'scale-105' : 'scale-100'}`}>
               <div className={`absolute inset-0 rounded-full border-[6px] transition-all duration-300 z-0
                 ${isListening ? 'border-red-500 scale-110 animate-ping opacity-40' : 
                   isProcessing ? 'border-[#003B5C] scale-105 animate-spin opacity-50' : 'border-transparent'}`}></div>
@@ -263,21 +707,140 @@ export default function VoiceAssistantUI() {
             ${isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
             
             {sttSupported ? (
-              <button
-                onClick={handleMicToggle}
-                disabled={isProcessing}
-                aria-label={isListening ? "Detener grabación" : "Hablar con el asistente"}
-                className={`group relative h-24 w-24 md:h-28 md:w-28 rounded-full flex items-center justify-center transition-all duration-300 focus:outline-none focus:ring-8 shadow-2xl mb-6 flex-shrink-0
-                  ${isListening 
-                    ? 'bg-red-600 text-white scale-110 shadow-red-600/50 focus:ring-red-500/50 animate-pulse border-4 border-red-300' 
-                    : isProcessing 
-                      ? isDarkMode ? 'bg-slate-700 text-slate-500 cursor-not-allowed border border-slate-600' : 'bg-slate-200 text-slate-400 cursor-not-allowed border border-slate-300'
-                      : 'bg-[#003B5C] text-white hover:bg-[#002a42] hover:scale-105 hover:shadow-[#003B5C]/50 focus:ring-[#003B5C]/50'}`}
-              >
-                <svg className="w-10 h-10 md:w-12 md:h-12 relative z-10" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
-                </svg>
-              </button>
+              <div className="flex flex-col items-center gap-4 mb-5 w-full">
+                <div className="flex items-end justify-center gap-4 md:gap-5">
+                  {/* Botón circular: Silenciar / Reactivar micrófono */}
+                  <div className="flex flex-col items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleToggleMicMute}
+                      aria-pressed={isMicMuted}
+                      aria-label={isMicMuted ? 'Reactivar micrófono' : 'Silenciar micrófono'}
+                      title={isMicMuted ? 'Reactivar micrófono' : 'Silenciar micrófono'}
+                      className={`h-16 w-16 md:h-20 md:w-20 rounded-full flex items-center justify-center transition-all duration-300 shadow-xl focus:outline-none focus:ring-4
+                        ${isMicMuted
+                          ? 'bg-emerald-600 text-white hover:bg-emerald-700 hover:scale-105 focus:ring-emerald-400/50 border-4 border-emerald-200'
+                          : 'bg-rose-600 text-white hover:bg-rose-700 hover:scale-105 focus:ring-rose-400/50 border-4 border-rose-200'}`}
+                    >
+                      {isMicMuted ? (
+                        <svg className="w-8 h-8 md:w-9 md:h-9" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                        </svg>
+                      ) : (
+                        <svg className="w-8 h-8 md:w-9 md:h-9" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4M9 5a3 3 0 016 0v6a3 3 0 01-.53 1.71M9 9v2a3 3 0 004.76 2.43M3 3l18 18" />
+                        </svg>
+                      )}
+                    </button>
+                    <span className={`text-xs font-extrabold ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>
+                      {isMicMuted ? 'Activar' : 'Silenciar'}
+                    </span>
+                  </div>
+
+                  {/* Botón circular principal: Hablar / Escuchando */}
+                  <div className="flex flex-col items-center gap-1.5">
+                    <button
+                      onClick={handleMicToggle}
+                      disabled={isProcessing}
+                      aria-label={isListening ? "Detener grabación" : "Hablar con el asistente"}
+                      title={isListening ? "Detener grabación" : "Hablar con el asistente"}
+                      className={`group relative h-24 w-24 md:h-28 md:w-28 rounded-full flex items-center justify-center transition-all duration-300 focus:outline-none focus:ring-8 shadow-2xl flex-shrink-0
+                        ${isListening 
+                          ? 'bg-red-600 text-white scale-110 shadow-red-600/50 focus:ring-red-500/50 animate-pulse border-4 border-red-300' 
+                          : isProcessing 
+                            ? isDarkMode ? 'bg-slate-700 text-slate-500 cursor-not-allowed border border-slate-600' : 'bg-slate-200 text-slate-400 cursor-not-allowed border border-slate-300'
+                            : isMicMuted
+                              ? 'bg-slate-500 text-white hover:bg-[#003B5C] hover:scale-105 focus:ring-[#003B5C]/50'
+                              : 'bg-[#003B5C] text-white hover:bg-[#002a42] hover:scale-105 hover:shadow-[#003B5C]/50 focus:ring-[#003B5C]/50'}`}
+                    >
+                      <svg className="w-10 h-10 md:w-12 md:h-12 relative z-10" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                      </svg>
+                    </button>
+                    <span className={`text-xs font-extrabold ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>
+                      {isListening ? 'Escuchando' : isMicMuted ? 'Silenciado' : 'Hablar'}
+                    </span>
+                  </div>
+
+                  {/* Botón circular: Modo Deletreo */}
+                  <div className="flex flex-col items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setIsSpellingMode((prev) => !prev)}
+                      aria-pressed={isSpellingMode}
+                      aria-label={isSpellingMode ? 'Desactivar modo deletreo' : 'Activar modo deletreo'}
+                      title={isSpellingMode ? 'Modo deletreo activo' : 'Activar modo deletreo letra por letra'}
+                      className={`h-16 w-16 md:h-20 md:w-20 rounded-full flex flex-col items-center justify-center transition-all duration-300 shadow-xl focus:outline-none focus:ring-4
+                        ${isSpellingMode
+                          ? 'bg-[#8A1538] text-white hover:bg-[#6d102c] hover:scale-105 focus:ring-[#8A1538]/50 border-4 border-[#f3c6d3]'
+                          : isDarkMode
+                            ? 'bg-slate-700 text-slate-100 hover:bg-slate-600 hover:scale-105 focus:ring-slate-500/50 border-4 border-slate-600'
+                            : 'bg-[#003B5C]/90 text-white hover:bg-[#002a42] hover:scale-105 focus:ring-[#003B5C]/40 border-4 border-slate-200'}`}
+                    >
+                      <span className="text-base md:text-lg font-black tracking-tight leading-none">ABC</span>
+                      <span className="text-[10px] font-bold opacity-90 mt-0.5">123</span>
+                    </button>
+                    <span className={`text-xs font-extrabold ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>
+                      {isSpellingMode ? 'Deletreo ON' : 'Deletrear'}
+                    </span>
+                  </div>
+                </div>
+                {isListening && transcript.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+                      const lastBotMsg =
+                        messages.length > 0 && messages[messages.length - 1].sender === 'bot'
+                          ? messages[messages.length - 1].text
+                          : '';
+                      const bestRaw = pickBestVoiceAlternative(alternatives, transcript, lastBotMsg, isSpellingMode).trim();
+                      const cleanedRaw = bestRaw.replace(/\b(listo|enviar|terminé|termine)\s*$/i, '').trim();
+                      const formatted = smartFormatVoiceTranscript(cleanedRaw, isSpellingMode);
+                      if (formatted && !isProcessing) {
+                        stopListening();
+                        procesarPeticionBackend(formatted);
+                      }
+                    }}
+                    className="px-5 py-2.5 rounded-xl text-sm font-bold bg-emerald-700 text-white hover:bg-emerald-800 shadow-md transition-all focus:outline-none focus:ring-4 focus:ring-emerald-500/40"
+                  >
+                    Enviar lo dictado ahora
+                  </button>
+                )}
+                {isSpellingMode && (
+                  <p className={`text-xs text-center max-w-xs ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+                    Habla despacio. Para mayúsculas di primero la letra y luego <strong>&ldquo;mayúscula&rdquo;</strong> (ej. &ldquo;c mayúscula&rdquo;). Al terminar di <strong>&ldquo;listo&rdquo;</strong> o presiona <strong>Enviar lo dictado ahora</strong>.
+                  </p>
+                )}
+                {messages.length > 0 &&
+                  messages[messages.length - 1].sender === 'bot' &&
+                  /(?:sí o no|¿es correct[oa]|¿son correct[oa]s|¿confirmas|¿ya cuentas|¿te gustaría|¿deseas|¿necesitas|ind[ií]came si)/i.test(messages[messages.length - 1].text) && (
+                    <div className="flex gap-3 mt-1">
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => {
+                          if (isListening) stopListening();
+                          procesarPeticionBackend('Sí, es correcto');
+                        }}
+                        className="px-5 py-2.5 rounded-xl text-sm font-bold bg-emerald-700 text-white hover:bg-emerald-800 shadow-md transition-all disabled:opacity-50"
+                      >
+                        Sí, es correcto
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => {
+                          if (isListening) stopListening();
+                          procesarPeticionBackend('No, corregir');
+                        }}
+                        className="px-5 py-2.5 rounded-xl text-sm font-bold bg-rose-700 text-white hover:bg-rose-800 shadow-md transition-all disabled:opacity-50"
+                      >
+                        No, corregir
+                      </button>
+                    </div>
+                  )}
+              </div>
             ) : (
               <p className={`font-bold text-center text-sm p-4 mb-6 rounded-xl ${isDarkMode ? 'bg-red-900/40 text-red-300 border border-red-800' : 'bg-red-50 text-red-600 border border-red-200'}`}>Micrófono no compatible.</p>
             )}
@@ -309,23 +872,62 @@ export default function VoiceAssistantUI() {
         </div>
       </div>
 
-      {showHitlModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 backdrop-blur-lg p-4 md:p-6 animate-in fade-in duration-300">
-          <div className={`p-8 md:p-14 rounded-[2rem] md:rounded-[3rem] shadow-2xl flex flex-col items-center text-center max-w-3xl border w-full
-            ${isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
-            <div className={`w-20 h-20 md:w-28 md:h-28 rounded-2xl md:rounded-[2rem] flex items-center justify-center mb-8 md:mb-10 rotate-6 hover:rotate-0 transition-transform border
-              ${isDarkMode ? 'bg-yellow-900/40 border-yellow-800/50' : 'bg-yellow-50 border-yellow-200'}`}>
-              <svg className="w-10 h-10 md:w-14 md:h-14 text-yellow-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-            </div>
-            <h3 className={`text-3xl md:text-4xl font-black mb-4 md:mb-6 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Control de Seguridad</h3>
-            <p className={`text-lg md:text-2xl mb-8 md:mb-12 leading-relaxed font-medium ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
-              El portal oficial <span className={`font-black ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>gob.mx</span> solicita validar que eres humano. Resuelve el reto visual en la siguiente ventana para continuar.
-            </p>
-            <button onClick={() => setShowHitlModal(false)} className="w-full py-5 md:py-6 bg-gradient-to-r from-[#003B5C] to-[#001f30] text-white rounded-2xl font-black text-xl md:text-2xl hover:scale-[1.02] transition-transform shadow-2xl shadow-[#003B5C]/50">
-              Completar Validación Manual
-            </button>
-          </div>
+      <ProcedureModal
+        isOpen={showHitlModal}
+        onClose={() => {
+          setShowHitlModal(false);
+          setPendingRpa(null);
+        }}
+        onProcedureCompleted={() => {
+          setShowSUSModal(true);
+          speak("Tu trámite ha finalizado. Por favor, responde esta breve evaluación de usabilidad.");
+        }}
+        onProcedureError={(errorMessage) => {
+          errorCountRef.current += 1;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `rpa-err-${Date.now()}`,
+              text: `No se pudo completar el trámite: ${errorMessage}`,
+              sender: 'bot',
+            },
+          ]);
+        }}
+        onLlaveCreated={() => {
+          setShowHitlModal(false);
+          setPendingRpa(null);
+          procesarPeticionBackend('Necesito tramitar mi Acta de Nacimiento');
+        }}
+        procedureTitle={activeProcedure}
+        rpaEndpoint={pendingRpa?.endpoint ?? null}
+        rpaPayload={pendingRpa?.payload ?? null}
+      />
+
+      {showSUSModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cuestionario de Usabilidad SUS"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto"
+        >
+          <FeedbackSUS
+            onSubmit={handleSUSSubmit}
+            onCancel={() => {
+              setShowSUSModal(false);
+              askForAnotherProcedure();
+            }}
+          />
         </div>
+      )}
+
+      {ENABLE_EXPERIMENTAL_OCR && (
+        <ExperimentalCameraOCR
+          isOpen={showCameraModal}
+          onClose={() => setShowCameraModal(false)}
+          onDataExtracted={(summaryText) => {
+            procesarPeticionBackend(summaryText);
+          }}
+        />
       )}
     </div>
   );

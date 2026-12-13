@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
+import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
 
 // Cuestionario estandarizado SUS (Brooke, 1996) traducido y adaptado para lectura fluida
 const SUS_QUESTIONS = [
@@ -25,6 +27,62 @@ export default function FeedbackSUS({ onSubmit, onCancel }: FeedbackSUSProps) {
   const [answers, setAnswers] = useState<number[]>(Array(10).fill(0));
   const [currentQuestion, setCurrentQuestion] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const { speak, stop: stopSpeaking, supported: ttsSupported } = useSpeechSynthesis();
+  const { startListening, stopListening, isListening, transcript, supported: sttSupported } = useSpeechRecognition();
+
+  // Leer en voz alta cada pregunta y activar el micrófono automáticamente
+  useEffect(() => {
+    if (!ttsSupported) return;
+    const prompt = `${SUS_QUESTIONS[currentQuestion]} Responde con un número del 1 al 5, o di siguiente, anterior o cancelar.`;
+    speak(prompt, () => {
+      if (sttSupported) startListening();
+    });
+  }, [currentQuestion, ttsSupported, sttSupported, speak, startListening]);
+
+  // Control por voz para responder 1..5 y navegar (siguiente, continuar, anterior, finalizar, cancelar)
+  useEffect(() => {
+    if (!isListening || !transcript.trim()) return;
+    const low = transcript.toLowerCase();
+
+    if (/\b(cancelar|cerrar|salir)\b/.test(low)) {
+      stopListening();
+      stopSpeaking();
+      onCancel();
+      return;
+    }
+
+    const numMap: Record<string, number> = {
+      '1': 1, 'uno': 1,
+      '2': 2, 'dos': 2,
+      '3': 3, 'tres': 3,
+      '4': 4, 'cuatro': 4,
+      '5': 5, 'cinco': 5,
+    };
+    for (const [word, val] of Object.entries(numMap)) {
+      if (new RegExp(`\\b${word}\\b`).test(low)) {
+        const updated = [...answers];
+        updated[currentQuestion] = val;
+        setAnswers(updated);
+        stopListening();
+        if (currentQuestion < 9) {
+          setTimeout(() => setCurrentQuestion((prev) => prev + 1), 300);
+        }
+        return;
+      }
+    }
+
+    if (/\b(anterior|atrás|atras)\b/.test(low) && currentQuestion > 0) {
+      stopListening();
+      setCurrentQuestion((prev) => prev - 1);
+    } else if (/\b(siguiente|continuar)\b/.test(low) && currentQuestion < 9 && answers[currentQuestion] > 0) {
+      stopListening();
+      setCurrentQuestion((prev) => prev + 1);
+    } else if (/\b(finalizar|terminar|enviar)\b/.test(low) && currentQuestion === 9 && answers[9] > 0 && !isSubmitting) {
+      stopListening();
+      onSubmit(answers);
+    }
+  }, [transcript, isListening, currentQuestion, answers, isSubmitting, stopListening, stopSpeaking, onCancel, onSubmit]);
 
   const handleSelect = (value: number) => {
     const newAnswers = [...answers];

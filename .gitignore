@@ -43,6 +43,7 @@ wheels/
 # 3. Datos efímeros y Privacidad (LGPDPPSO)
 backend/data/downloads/*
 !backend/data/downloads/.gitkeep
+backend/data/private/
 backend/data/raw_docs/*.pdf
 *.log
 

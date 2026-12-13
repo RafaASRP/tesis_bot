@@ -1,4 +1,6 @@
+import os
 import re
+import sys
 import uuid
 import logging
 import subprocess
@@ -23,7 +25,7 @@ class CurpClaveBot:
     """
 
     PORTAL_URL = "https://www.gob.mx/curp/"
-    CURP_REGEX = r"^[A-Z]{4}\d{6}[HM][A-Z]{5}[A-Z0-9]\d$"
+    CURP_REGEX = r"^[A-Z]{4}\d{6}[HMX][A-Z]{5}[A-Z0-9]\d$"
 
     def __init__(self, headless: bool = False):
         self.headless = headless
@@ -49,29 +51,55 @@ class CurpClaveBot:
             page = await engine.create_stealth_page()
             logger.info("Navegando a gob.mx/curp/...")
             
-            # Navegación sin abortar la red para no romper reCAPTCHA
+            # Navegación esperando DOM para que cargue reCAPTCHA y Ember.js
             try:
-                await page.goto(self.PORTAL_URL, wait_until="commit", timeout=20000)
+                await page.goto(self.PORTAL_URL, wait_until="domcontentloaded", timeout=20000)
             except Exception:
                 pass
 
-            # 1. Espera nativa del campo interactivo
-            curp_input = page.locator('input#curp').first
-            await curp_input.wait_for(state="visible", timeout=25000)
-            
-            # Dar tiempo a Ember.js para adjuntar sus Listeners internos
-            await page.wait_for_timeout(1000)
+            # 1. Replicar exactamente el flujo de CurpBot: activar pestaña #tab-01 en Ember/Bootstrap antes de llenar
+            tab1_locator = page.locator('a[href*="tab-01"], a:has-text("Clave Única")').first
+            await tab1_locator.wait_for(state="attached", timeout=20000)
+            await page.wait_for_timeout(300)
 
-            # 2. Inyección infalible a nivel OS (Portapapeles/Hardware)
+            await page.evaluate("""
+                () => {
+                    const tab1Link = document.querySelector('a[href*="tab-01"]') ||
+                                     Array.from(document.querySelectorAll('a')).find(a => a.textContent.includes('Clave Única'));
+                    if (tab1Link) {
+                        if (window.jQuery && window.jQuery(tab1Link).tab) {
+                            window.jQuery(tab1Link).tab('show');
+                        }
+                        tab1Link.click();
+                    }
+                }
+            """)
+            try:
+                await tab1_locator.click(force=True, timeout=3000)
+            except Exception:
+                pass
+
+            curp_input = page.locator(
+                '#tab-01 input#curpinput, #tab-01 input#curp, input[placeholder*="Ingresa tu CURP"], #tab-01 input[type="text"], input#curp'
+            ).first
+            await curp_input.wait_for(state="visible", timeout=15000)
+
+            try:
+                await page.wait_for_function(
+                    "() => document.querySelectorAll('#tab-02 select option').length > 20 && Boolean(window.grecaptcha)",
+                    timeout=10000,
+                )
+            except Exception:
+                await page.wait_for_timeout(1200)
+
+            # 2. Llenado secuencial natural + habilitación del botón Buscar (como en versión original)
             await curp_input.click()
-            await page.keyboard.press("Meta+A")
-            await page.keyboard.press("Backspace")
-            
-            # Simula Cmd+V directo del OS, desencadenando todos los eventos nativos
-            await page.keyboard.insert_text(clean_curp)
-            await page.keyboard.press("Tab")
-            
-            # Habilitación visual del botón Buscar
+            await curp_input.press_sequentially(clean_curp, delay=40)
+            await curp_input.press("Tab")
+
+            search_btn = page.locator(
+                '#tab-01 button:has-text("Buscar"), #tab-01 button#searchButton, button:has-text("Buscar"):visible'
+            ).first
             await page.evaluate("""
                 () => {
                     const btn = document.getElementById('searchButton');
@@ -81,25 +109,36 @@ class CurpClaveBot:
                     }
                 }
             """)
-
+            try:
+                await search_btn.scroll_into_view_if_needed()
+            except Exception:
+                pass
+            try:
+                await page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:
+                pass
+            
             print("\n" + "=" * 65)
             print(">> [MÓDULO CLAVE] INYECCIÓN POR HARDWARE COMPLETADA")
             print(f">> Clave ingresada: {clean_curp}")
             print("-" * 65)
             print(">> FASE HITL (HUMAN-IN-THE-LOOP):")
-            print(">> 1. Haz un solo clic sobre 'Buscar' y resuelve el reCAPTCHA.")
-            print(">> 2. NO DESCARGUES EL DOCUMENTO MANUALMENTE. Deja que el bot lo intercepte.")
+            print(">> 1. PRIMERO resuelve el reCAPTCHA ('No soy un robot').")
+            print(">> 2. DESPUÉS haz clic sobre 'Buscar'.")
+            print(">> 3. NO DESCARGUES EL DOCUMENTO MANUALMENTE. Deja que el bot lo intercepte.")
             print("=" * 65 + "\n")
 
-            # 3. Escucha activa de los resultados
+            # 3. Escucha activa de los resultados (mismo patrón que CurpBot)
             found_curp = None
-            download_btn = page.locator('a#download').first
-            
-            for _ in range(150): # Espera HITL de hasta 2.5 minutos
+            download_btn = page.locator(
+                'button:has-text("Descargar"), a:has-text("Descargar pdf"), #download, a[href*="descargar"]'
+            ).first
+
+            for _ in range(150):  # Espera HITL de hasta 2 minutos
                 content = await page.content()
 
                 if "Los datos ingresados no son correctos" in content or "no se encuentra registrada" in content:
-                    alert_el = page.locator('.alert-danger, #error-div').first
+                    alert_el = page.locator('.alert-danger, [role="alert"], #error-div').first
                     err_msg = await alert_el.inner_text() if await alert_el.count() > 0 else "La CURP ingresada no coincide con los registros de RENAPO."
                     return {
                         "success": False,
@@ -107,13 +146,12 @@ class CurpClaveBot:
                         "is_simulated": False
                     }
 
-                # Detección estricta del ID del botón de descarga oficial
                 if await download_btn.count() > 0 and await download_btn.is_visible():
                     found_curp = clean_curp
                     logger.info(f"Botón de descarga localizado para: {found_curp}")
                     break
 
-                await page.wait_for_timeout(1000)
+                await page.wait_for_timeout(800)
 
             if not found_curp:
                 return {
@@ -128,14 +166,15 @@ class CurpClaveBot:
             
             try:
                 # El bot captura el Blob en red sin fallos
-                async with page.expect_download(timeout=20000) as download_info:
-                    await download_btn.click(force=True)
+                async with page.expect_download(timeout=15000) as download_info:
+                    await download_btn.click()
                 
                 download = await download_info.value
                 await download.save_as(str(pdf_path))
                 logger.info(f"Documento oficial de RENAPO guardado en: {pdf_path}")
 
-                subprocess.Popen(["open", str(pdf_path)])
+                if sys.platform == "darwin" and not self.headless:
+                    subprocess.Popen(["open", str(pdf_path)])
                 print(f"\n>> [SISTEMA] Archivo PDF oficial desplegado en pantalla: {pdf_path.name}")
             except Exception as ex:
                 logger.warning(f"Error al interceptar el PDF: {ex}")
@@ -174,5 +213,21 @@ class CurpClaveBot:
                     pass
             await engine.close_browser()
 
+    async def consultar_por_clave(self, curp: str) -> Dict[str, Any]:
+        """Adaptador compatible con RPAResponse para el endpoint /api/v1/rpa/curp/clave."""
+        raw_res = await self.execute_query(curp)
+        if not raw_res.get("success"):
+            raise RuntimeError(raw_res.get("error", "Error en CurpClaveBot"))
 
-curp_clave_bot = CurpClaveBot(headless=False)
+        pdf_filename = raw_res.get("pdf_filename")
+        return {
+            "success": True,
+            "message": raw_res.get("message", "Consulta de CURP por clave completada."),
+            "procedure": "CURP",
+            "data": {"curp": raw_res.get("curp")},
+            "download_url": f"/api/v1/rpa/download/{pdf_filename}" if pdf_filename else None,
+            "requires_hitl": False,
+        }
+
+
+curp_clave_bot = CurpClaveBot(headless=os.getenv("RPA_HEADLESS", "false").lower() == "true" or sys.platform != "darwin")
