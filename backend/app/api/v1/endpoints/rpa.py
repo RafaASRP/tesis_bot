@@ -4,7 +4,13 @@ from pathlib import Path
 from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, BackgroundTasks, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from app.core.config import settings
+from app.services.rpa.base import (
+    REMOTE_VIEW_PAGES,
+    REMOTE_VIEW_HIDDEN,
+    set_remote_session_id,
+)
 from app.models.rpa import (
     CurpClaveRequest,
     CurpDatosRequest,
@@ -91,6 +97,7 @@ def _create_ephemeral_receipt(prefix: str, session_id: str, title: str, lines: l
 @router.post("/curp/datos", response_model=RPAResponse, summary="Consulta y descarga de CURP por datos personales")
 @router.post("/curp", response_model=RPAResponse, summary="Alias unificado para consulta de CURP")
 async def consultar_curp_datos(payload: CurpDatosRequest, background_tasks: BackgroundTasks) -> RPAResponse:
+    set_remote_session_id(payload.session_id)
     logger.info(f"Iniciando trámite de CURP por datos para: {payload.nombres} {payload.primer_apellido} ({payload.estado})")
     
     downloads_dir = Path(getattr(settings, "DOWNLOADS_PATH", "backend/data/downloads"))
@@ -141,6 +148,7 @@ async def consultar_curp_datos(payload: CurpDatosRequest, background_tasks: Back
 
 @router.post("/curp/clave", response_model=RPAResponse, summary="Consulta y descarga de CURP por clave alfanumérica")
 async def consultar_curp_clave(payload: CurpClaveRequest) -> RPAResponse:
+    set_remote_session_id(payload.session_id)
     logger.info(f"Iniciando trámite de CURP por clave: {payload.curp}")
     
     try:
@@ -177,6 +185,7 @@ async def consultar_curp_clave(payload: CurpClaveRequest) -> RPAResponse:
 
 @router.post("/acta", response_model=RPAResponse, summary="Acceso a Acta de Nacimiento vía Llave MX")
 async def tramitar_acta(payload: ActaNacimientoRequest) -> RPAResponse:
+    set_remote_session_id(payload.session_id)
     logger.info(f"Solicitud de trámite de Acta de Nacimiento (Llave MX) para sesión: {payload.session_id}")
     metodo_desc = (
         "Pago en línea (Visa / Mastercard)"
@@ -396,6 +405,7 @@ async def acta_cerrar_sesion(payload: ActaStepRequest) -> RPAResponse:
 
 @router.post("/llave-mx/iniciar", response_model=RPAResponse, summary="Inicia creación de Cuenta Llave MX desde Registro Civil")
 async def iniciar_llave_mx(payload: ActaStepRequest) -> RPAResponse:
+    set_remote_session_id(payload.session_id)
     logger.info(f"Iniciando flujo guiado de creación Llave MX para sesión: {payload.session_id}")
     try:
         from app.services.rpa.acta_llave_bot import ActaLlaveBot
@@ -641,6 +651,7 @@ async def crear_llave_mx(payload: LlaveMxCreateRequest) -> RPAResponse:
 
 @router.post("/imss", response_model=RPAResponse, summary="Constancia de Semanas Cotizadas del IMSS")
 async def tramitar_semanas_imss(payload: SemanasImssRequest) -> RPAResponse:
+    set_remote_session_id(payload.session_id)
     logger.info(f"Solicitud de Semanas Cotizadas IMSS: NSS {payload.nss} a correo {payload.correo}")
     try:
         from app.services.rpa.federal_bots import FederalPortalBot
@@ -764,6 +775,7 @@ async def seleccionar_reporte_semanas_imss(payload: SemanasImssReporteRequest) -
 
 @router.post("/nss", response_model=RPAResponse, summary="Asignación o localización de Número de Seguridad Social (NSS)")
 async def tramitar_nss(payload: NssRequest) -> RPAResponse:
+    set_remote_session_id(payload.session_id)
     logger.info(f"Solicitud de NSS IMSS para CURP {payload.curp} a correo {payload.correo}")
     err_detail = None
     try:
@@ -900,6 +912,105 @@ async def tramitar_pasaporte(payload: PasaporteRequest) -> RPAResponse:
 #         data={"profesionista": f"{payload.nombres} {payload.primer_apellido}"},
 #         requires_hitl=True,
 #     )
+
+# ==============================================================================
+# VISTA REMOTA INTERACTIVA PARA PRODUCCIÓN (SIN MONITOR FÍSICO EN RENDER)
+# ==============================================================================
+
+class _RemoteClickReq(BaseModel):
+    session_id: str = Field(default="default_session")
+    x: float
+    y: float
+
+class _RemoteTypeReq(BaseModel):
+    session_id: str = Field(default="default_session")
+    text: str
+    press_enter: bool = False
+
+class _RemoteKeyReq(BaseModel):
+    session_id: str = Field(default="default_session")
+    key: str = Field(default="Backspace")
+
+class _RemoteScrollReq(BaseModel):
+    session_id: str = Field(default="default_session")
+    delta_y: float = Field(default=280)
+
+
+@router.get("/remote/view", summary="Captura en vivo de la página Playwright activa en producción")
+async def get_remote_view(session_id: str = "default_session") -> dict[str, Any]:
+    import base64
+    sid = session_id or "default_session"
+    page = REMOTE_VIEW_PAGES.get(sid) or REMOTE_VIEW_PAGES.get("default_session")
+    if not page or page.is_closed() or REMOTE_VIEW_HIDDEN.get(sid):
+        return {"active": False}
+    try:
+        img_bytes = await page.screenshot(type="jpeg", quality=68)
+        b64 = base64.b64encode(img_bytes).decode("ascii")
+        return {
+            "active": True,
+            "image": f"data:image/jpeg;base64,{b64}",
+            "width": 1280,
+            "height": 800,
+            "url": page.url,
+        }
+    except Exception:
+        return {"active": False}
+
+
+@router.post("/remote/click", summary="Reenvía clic/toque del usuario a la página Playwright activa")
+async def remote_click(payload: _RemoteClickReq) -> dict[str, Any]:
+    sid = payload.session_id or "default_session"
+    page = REMOTE_VIEW_PAGES.get(sid) or REMOTE_VIEW_PAGES.get("default_session")
+    if not page or page.is_closed():
+        return {"ok": False}
+    try:
+        await page.mouse.click(payload.x, payload.y)
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@router.post("/remote/type", summary="Reenvía texto escrito por el usuario a la página Playwright activa")
+async def remote_type(payload: _RemoteTypeReq) -> dict[str, Any]:
+    sid = payload.session_id or "default_session"
+    page = REMOTE_VIEW_PAGES.get(sid) or REMOTE_VIEW_PAGES.get("default_session")
+    if not page or page.is_closed():
+        return {"ok": False}
+    try:
+        if payload.text:
+            await page.keyboard.type(payload.text, delay=20)
+        if payload.press_enter:
+            await page.keyboard.press("Enter")
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@router.post("/remote/key", summary="Reenvía tecla especial (ej. Backspace, Enter) a la página Playwright activa")
+async def remote_key(payload: _RemoteKeyReq) -> dict[str, Any]:
+    sid = payload.session_id or "default_session"
+    page = REMOTE_VIEW_PAGES.get(sid) or REMOTE_VIEW_PAGES.get("default_session")
+    if not page or page.is_closed():
+        return {"ok": False}
+    try:
+        await page.keyboard.press(payload.key)
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@router.post("/remote/scroll", summary="Desplaza verticalmente la página Playwright activa")
+async def remote_scroll(payload: _RemoteScrollReq) -> dict[str, Any]:
+    sid = payload.session_id or "default_session"
+    page = REMOTE_VIEW_PAGES.get(sid) or REMOTE_VIEW_PAGES.get("default_session")
+    if not page or page.is_closed():
+        return {"ok": False}
+    try:
+        await page.mouse.wheel(0, payload.delta_y)
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
 
 # ==============================================================================
 # DESCARGA SEGURA Y PURGA EFÍMERA (LGPDPPSO)

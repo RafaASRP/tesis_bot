@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { executeRPAProcedure, getDownloadUrl, RPAResponse } from '../lib/api';
+import { executeRPAProcedure, getApiBaseUrl, getDownloadUrl, RPAResponse } from '../lib/api';
 import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
 
@@ -57,6 +57,8 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
   const [isSubmittingImssToken, setIsSubmittingImssToken] = useState(false);
   const [needsImssReportType, setNeedsImssReportType] = useState(false);
   const [selectedImssReportType, setSelectedImssReportType] = useState<'simple' | 'detallado'>('simple');
+  const [remoteViewImage, setRemoteViewImage] = useState<string | null>(null);
+  const [remoteTextInput, setRemoteTextInput] = useState('');
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [llaveCurpInput, setLlaveCurpInput] = useState('');
   const [llaveCurpConfirmStep, setLlaveCurpConfirmStep] = useState(false);
@@ -219,17 +221,14 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       setNeedsImssReportType(false);
       setSelectedImssReportType('simple');
       setCopiedField(null);
+      setRemoteViewImage(null);
+      setRemoteTextInput('');
       return;
     }
 
     if (hasPreGuide && !guideConfirmed) {
       setGuideMode(isImssGuide ? 'imss_captcha' : isNssGuide ? 'nss_captcha' : isActaGuide ? 'acta_login' : 'curp');
       setCurrentState('pre_guide');
-      return;
-    }
-
-    if (rpaEndpoint && (isMobileDevice() || isProductionWeb())) {
-      setCurrentState('mobile_browser');
       return;
     }
 
@@ -285,6 +284,101 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     }, 1000);
     return () => clearTimeout(timer);
   }, [isOpen, currentState, guideCountdown]);
+
+  const isProductionWeb = (): boolean => {
+    if (typeof window === 'undefined') return false;
+    const host = window.location.hostname;
+    return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
+  };
+
+  useEffect(() => {
+    if (!isOpen || currentState !== 'connecting' || !isProductionWeb()) {
+      setRemoteViewImage(null);
+      return;
+    }
+    let stopped = false;
+    const sid = (rpaPayload?.session_id as string) || 'default_session';
+    const pollView = async () => {
+      if (stopped) return;
+      try {
+        const res = await fetch(`${getApiBaseUrl()}/rpa/remote/view?session_id=${encodeURIComponent(sid)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!stopped) {
+          setRemoteViewImage(data?.active && data?.image ? String(data.image) : null);
+        }
+      } catch {
+        // Ignorar errores transitorios de polling
+      }
+    };
+    void pollView();
+    const interval = setInterval(() => {
+      void pollView();
+    }, 800);
+    return () => {
+      stopped = true;
+      clearInterval(interval);
+    };
+  }, [isOpen, currentState, rpaPayload]);
+
+  const handleRemoteImageClick = async (e: React.MouseEvent<HTMLImageElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = ((e.clientX - rect.left) / rect.width) * 1280;
+    const y = ((e.clientY - rect.top) / rect.height) * 800;
+    const sid = (rpaPayload?.session_id as string) || 'default_session';
+    try {
+      await fetch(`${getApiBaseUrl()}/rpa/remote/click`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, x, y }),
+      });
+    } catch {
+      // Ignorar
+    }
+  };
+
+  const handleRemoteSendText = async () => {
+    if (!remoteTextInput) return;
+    const sid = (rpaPayload?.session_id as string) || 'default_session';
+    const textToSend = remoteTextInput;
+    setRemoteTextInput('');
+    try {
+      await fetch(`${getApiBaseUrl()}/rpa/remote/type`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, text: textToSend, press_enter: false }),
+      });
+    } catch {
+      // Ignorar
+    }
+  };
+
+  const handleRemoteKey = async (key: string) => {
+    const sid = (rpaPayload?.session_id as string) || 'default_session';
+    try {
+      await fetch(`${getApiBaseUrl()}/rpa/remote/key`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, key }),
+      });
+    } catch {
+      // Ignorar
+    }
+  };
+
+  const handleRemoteScroll = async (deltaY: number) => {
+    const sid = (rpaPayload?.session_id as string) || 'default_session';
+    try {
+      await fetch(`${getApiBaseUrl()}/rpa/remote/scroll`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, delta_y: deltaY }),
+      });
+    } catch {
+      // Ignorar
+    }
+  };
 
   const handleRetry = () => {
     setErrorMsg('');
@@ -442,12 +536,6 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     } catch {
       // Ignorar si el navegador bloquea el portapapeles
     }
-  };
-
-  const isProductionWeb = (): boolean => {
-    if (typeof window === 'undefined') return false;
-    const host = window.location.hostname;
-    return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
   };
 
   const isMobileDevice = (): boolean => {
@@ -998,7 +1086,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       speak('Conectando con el portal oficial. Por favor, mantén esta ventana abierta.');
     } else if (currentState === 'mobile_browser') {
       speak(
-        'Toca Abrir portal oficial en nueva pestaña para continuar tu trámite paso a paso con tus datos listos para copiar. Cuando termines, regresa a esta pestaña y toca Ya terminé.',
+        'Toca Abrir portal oficial en mi navegador para continuar tu trámite paso a paso con tus datos listos para copiar. Cuando termines, regresa a esta ventana y toca Ya terminé.',
         autoListen
       );
     } else if (currentState === 'error') {
@@ -2195,7 +2283,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       aria-labelledby="modal-status-title"
       className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/75 p-4 backdrop-blur-md overflow-y-auto overscroll-contain animate-fadeIn"
     >
-      <div className={`my-auto w-full ${currentState === 'pre_guide' && guideMode === 'curp' ? 'max-w-2xl' : 'max-w-lg'} max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl bg-white p-6 md:p-8 shadow-2xl border border-slate-200`}>
+      <div className={`my-auto w-full ${currentState === 'connecting' && remoteViewImage ? 'max-w-3xl' : currentState === 'pre_guide' && guideMode === 'curp' ? 'max-w-2xl' : 'max-w-lg'} max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl bg-white p-6 md:p-8 shadow-2xl border border-slate-200`}>
         {/* Cabecera Institucional */}
         <div className="border-b border-slate-200 pb-4 text-center">
           <span className="inline-block rounded-full bg-[#8A1538]/10 px-4 py-1 text-xs font-bold text-[#8A1538] uppercase tracking-wider">
@@ -2643,31 +2731,91 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
           </div>
         )}
 
-        {/* 1. Estado: Conectando con gob.mx */}
+        {/* 1. Estado: Conectando con gob.mx (con vista remota interactiva en producción) */}
         {currentState === 'connecting' && (
-          <div className="my-8 flex flex-col items-center text-center">
-            <div className="relative flex h-20 w-20 items-center justify-center">
-              <div className="absolute h-full w-full animate-ping rounded-full bg-[#8A1538]/20" />
-              <div className="h-16 w-16 animate-spin rounded-full border-4 border-[#8A1538] border-t-transparent" />
+          remoteViewImage ? (
+            <div className="my-4 flex flex-col gap-3">
+              <p className="text-center text-xs font-bold text-[#8A1538]">
+                Portal oficial en vivo: toca o haz clic directamente en el captcha o botón que necesites
+              </p>
+              <div className="overflow-hidden rounded-2xl border-2 border-[#8A1538]/40 bg-slate-100 shadow-md">
+                <img
+                  src={remoteViewImage}
+                  alt="Vista interactiva del portal oficial"
+                  onClick={(e) => void handleRemoteImageClick(e)}
+                  className="w-full h-auto cursor-pointer select-none"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={remoteTextInput}
+                  onChange={(e) => setRemoteTextInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleRemoteSendText();
+                    }
+                  }}
+                  placeholder="Si pide texto de captcha, escríbelo aquí..."
+                  className="flex-1 min-w-[160px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#8A1538] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleRemoteSendText()}
+                  disabled={!remoteTextInput}
+                  className="rounded-xl bg-[#8A1538] px-3 py-2 text-xs font-bold text-white hover:bg-[#5a0c24] disabled:opacity-40"
+                >
+                  Enviar texto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRemoteKey('Backspace')}
+                  className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  Borrar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRemoteScroll(-260)}
+                  className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  Subir
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRemoteScroll(260)}
+                  className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  Bajar
+                </button>
+              </div>
             </div>
-            <h3 className="mt-6 text-xl font-bold text-slate-900">
-              Conectando con el portal de gob.mx...
-            </h3>
-            <p className="mt-2 text-base text-slate-600 max-w-sm">
-              Estamos ingresando tus datos validados en los servidores federales. Por favor, mantén esta ventana abierta.
-            </p>
-            <div className="mt-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-left text-sm font-semibold text-amber-900">
-              Importante: Cuando se abra la ventana de gob.mx, primero haz clic en la casilla del captcha (&ldquo;No soy un robot&rdquo;) y después haz clic en el botón &ldquo;Buscar&rdquo;.
+          ) : (
+            <div className="my-8 flex flex-col items-center text-center">
+              <div className="relative flex h-20 w-20 items-center justify-center">
+                <div className="absolute h-full w-full animate-ping rounded-full bg-[#8A1538]/20" />
+                <div className="h-16 w-16 animate-spin rounded-full border-4 border-[#8A1538] border-t-transparent" />
+              </div>
+              <h3 className="mt-6 text-xl font-bold text-slate-900">
+                Conectando con el portal de gob.mx...
+              </h3>
+              <p className="mt-2 text-base text-slate-600 max-w-sm">
+                Estamos ingresando tus datos validados en los servidores federales. Por favor, mantén esta ventana abierta.
+              </p>
+              <div className="mt-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-left text-sm font-semibold text-amber-900">
+                Importante: Cuando se abra la ventana de gob.mx, primero haz clic en la casilla del captcha (&ldquo;No soy un robot&rdquo;) y después haz clic en el botón &ldquo;Buscar&rdquo;.
+              </div>
+              {/* Disparador de emergencia para simular error de red si se desea probar */}
+              <button
+                type="button"
+                onClick={() => setCurrentState('error')}
+                className="mt-6 text-xs text-slate-400 hover:text-red-600 underline"
+              >
+                (Probar pantalla de error de conexión)
+              </button>
             </div>
-            {/* Disparador de emergencia para simular error de red si se desea probar */}
-            <button
-              type="button"
-              onClick={() => setCurrentState('error')}
-              className="mt-6 text-xs text-slate-400 hover:text-red-600 underline"
-            >
-              (Probar pantalla de error de conexión)
-            </button>
-          </div>
+          )
         )}
 
         {/* 2. Estado: Error de Conexión */}
@@ -3605,10 +3753,10 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                 <>
                   <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 text-left space-y-2">
                     <p className="text-xs font-bold uppercase tracking-wider text-emerald-900">
-                      Portal oficial en nueva pestaña
+                      Portal oficial en tu dispositivo móvil
                     </p>
                     <p className="text-sm text-slate-800 leading-relaxed">
-                      Presiona <strong>Abrir portal oficial en nueva pestaña</strong> para completar tu trámite directamente en <strong>{portal.portalName}</strong>. Al terminar, regresa a esta pestaña y presiona <strong>Ya terminé</strong>.
+                      Toca <strong>Abrir portal oficial en mi navegador</strong> para completar tu trámite directamente en <strong>{portal.portalName}</strong>. Al terminar, regresa a esta app y presiona <strong>Ya terminé</strong>.
                     </p>
                   </div>
 
@@ -3650,7 +3798,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                     rel="noopener noreferrer"
                     className="flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-[#8A1538] px-6 text-base font-bold text-white shadow-lg hover:bg-[#5a0c24] transition"
                   >
-                    Abrir portal oficial en nueva pestaña
+                    Abrir portal oficial en mi navegador
                   </a>
 
                   <button

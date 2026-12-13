@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from playwright.async_api import Page
 from app.core.config import settings
-from app.services.rpa.base import PlaywrightBaseEngine
+from app.services.rpa.base import PlaywrightBaseEngine, REMOTE_SESSION_VAR, set_remote_view_hidden
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,7 @@ class FederalPortalBot:
     @staticmethod
     async def _set_window_minimized(page: Page, minimized: bool) -> None:
         """Minimiza o restaura únicamente la ventana de esta sesión vía CDP."""
+        set_remote_view_hidden(REMOTE_SESSION_VAR.get(""), minimized)
         try:
             cdp = await page.context.new_cdp_session(page)
             win = await cdp.send("Browser.getWindowForTarget")

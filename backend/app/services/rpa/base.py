@@ -1,25 +1,46 @@
+import contextvars
 import logging
-from typing import Optional
+import os
+import sys
+from typing import Dict, Optional
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page, Playwright
 
 logger = logging.getLogger(__name__)
 
+# Registro de páginas activas para vista remota interactiva en producción (Render/Docker sin monitor)
+REMOTE_SESSION_VAR: contextvars.ContextVar[str] = contextvars.ContextVar("remote_session_id", default="")
+REMOTE_VIEW_PAGES: Dict[str, Page] = {}
+REMOTE_VIEW_HIDDEN: Dict[str, bool] = {}
+
+
+def set_remote_session_id(session_id: str) -> None:
+    REMOTE_SESSION_VAR.set(session_id or "default_session")
+
+
+def set_remote_view_hidden(session_id: str, hidden: bool) -> None:
+    if session_id:
+        REMOTE_VIEW_HIDDEN[session_id] = hidden
+
+
+def is_server_headless_env() -> bool:
+    return sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
+
 
 class PlaywrightBaseEngine:
     """
-    Motor base para agentes RPA optimizado para macOS Monterey.
-    Utiliza instancias efímeras de Chromium sin banderas de sandbox de Linux
-    para evitar banners de advertencia y bloqueos en el hilo del DOM.
+    Motor base para agentes RPA optimizado para macOS Monterey y contenedores Linux en producción.
+    Utiliza instancias efímeras de Chromium.
     """
 
     def __init__(self, headless: bool = False):
-        self.headless = headless
+        self.headless = True if is_server_headless_env() else headless
         self._playwright: Optional[Playwright] = None
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
+        self._remote_sid: str = REMOTE_SESSION_VAR.get("") or "default_session"
 
     async def init_browser(self) -> Browser:
-        """Inicializa Google Chrome con argumentos estrictos para macOS."""
+        """Inicializa Google Chrome / Chromium según el entorno."""
         if not self._playwright:
             self._playwright = await async_playwright().start()
 
@@ -28,9 +49,17 @@ class PlaywrightBaseEngine:
                 "--disable-blink-features=AutomationControlled",
                 "--window-position=0,0",
                 "--no-first-run",
-                "--no-default-browser-check"
+                "--no-default-browser-check",
             ]
+            if is_server_headless_env():
+                launch_args.extend([
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                ])
             try:
+                if is_server_headless_env():
+                    raise RuntimeError("Use bundled chromium on headless Linux")
                 self._browser = await self._playwright.chromium.launch(
                     channel="chrome",
                     headless=self.headless,
@@ -45,7 +74,7 @@ class PlaywrightBaseEngine:
         return self._browser
 
     async def create_stealth_page(self) -> Page:
-        """Crea un contexto aislado con huella nativa de macOS."""
+        """Crea un contexto aislado con huella nativa."""
         browser = await self.init_browser()
         self._context = await browser.new_context(
             viewport={"width": 1280, "height": 800},
@@ -64,10 +93,17 @@ class PlaywrightBaseEngine:
             Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
         """)
 
-        return await self._context.new_page()
+        page = await self._context.new_page()
+        if self._remote_sid:
+            REMOTE_VIEW_PAGES[self._remote_sid] = page
+            REMOTE_VIEW_HIDDEN[self._remote_sid] = False
+        return page
 
     async def close_browser(self):
         """Cierre ordenado de recursos de Playwright."""
+        if self._remote_sid:
+            REMOTE_VIEW_PAGES.pop(self._remote_sid, None)
+            REMOTE_VIEW_HIDDEN.pop(self._remote_sid, None)
         if self._context:
             try:
                 await self._context.close()
