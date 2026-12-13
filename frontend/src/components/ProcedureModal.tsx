@@ -5,7 +5,7 @@ import { executeRPAProcedure, getDownloadUrl, RPAResponse } from '../lib/api';
 import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
 
-export type ModalState = 'pre_guide' | 'connecting' | 'error' | 'success';
+export type ModalState = 'pre_guide' | 'connecting' | 'error' | 'success' | 'mobile_browser';
 
 const isNegativeReply = (low: string): boolean =>
   /\b(no|mal|incorrecto|incorrecta|incorrectos|incorrectas|error|equivocado|equivocada|corregir|cambiar|modificar|negativo|no\s+est[aá]n?\s+bien|no\s+(?:es|son)\s+correct[oa]s?|est[aá]n?\s+mal|tiene(?:n)?\s+(?:un\s+)?error|hay\s+(?:un\s+)?error)\b/i.test(
@@ -57,6 +57,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
   const [isSubmittingImssToken, setIsSubmittingImssToken] = useState(false);
   const [needsImssReportType, setNeedsImssReportType] = useState(false);
   const [selectedImssReportType, setSelectedImssReportType] = useState<'simple' | 'detallado'>('simple');
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [llaveCurpInput, setLlaveCurpInput] = useState('');
   const [llaveCurpConfirmStep, setLlaveCurpConfirmStep] = useState(false);
   const [llaveDomStep, setLlaveDomStep] = useState<'pais' | 'cp' | 'calle' | 'ext' | 'int' | 'confirm'>('pais');
@@ -217,12 +218,18 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       setIsSubmittingImssToken(false);
       setNeedsImssReportType(false);
       setSelectedImssReportType('simple');
+      setCopiedField(null);
       return;
     }
 
     if (hasPreGuide && !guideConfirmed) {
       setGuideMode(isImssGuide ? 'imss_captcha' : isNssGuide ? 'nss_captcha' : isActaGuide ? 'acta_login' : 'curp');
       setCurrentState('pre_guide');
+      return;
+    }
+
+    if (rpaEndpoint && isMobileDevice()) {
+      setCurrentState('mobile_browser');
       return;
     }
 
@@ -398,6 +405,43 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     if (low.includes('@yahoo.')) return 'https://mail.yahoo.com';
     if (low.includes('@icloud.') || low.includes('@me.')) return 'https://www.icloud.com/mail';
     return null;
+  };
+
+  const getMobilePortalInfo = (endpoint?: string | null): { url: string; portalName: string } => {
+    if (!endpoint) return { url: 'https://www.gob.mx/', portalName: 'gob.mx' };
+    if (/^\/rpa\/curp/i.test(endpoint)) return { url: 'https://www.gob.mx/curp/', portalName: 'gob.mx/curp' };
+    if (/^\/rpa\/acta/i.test(endpoint)) return { url: 'https://www.miregistrocivil.gob.mx/index.xhtml', portalName: 'miregistrocivil.gob.mx' };
+    if (/^\/rpa\/llave-mx/i.test(endpoint)) return { url: 'https://www.llave.gob.mx/Registro.xhtml', portalName: 'llave.gob.mx' };
+    if (/^\/rpa\/imss/i.test(endpoint)) {
+      return {
+        url: 'https://serviciosdigitales.imss.gob.mx/semanascotizadas-web/usuarios/IngresoAsegurado',
+        portalName: 'serviciosdigitales.imss.gob.mx',
+      };
+    }
+    if (/^\/rpa\/nss/i.test(endpoint)) {
+      return {
+        url: 'https://serviciosdigitales.imss.gob.mx/gestionAsegurados-web-externo/asignacionNSS',
+        portalName: 'serviciosdigitales.imss.gob.mx',
+      };
+    }
+    if (/^\/rpa\/pasaporte/i.test(endpoint)) return { url: 'https://citas.sre.gob.mx/', portalName: 'citas.sre.gob.mx' };
+    if (/^\/rpa\/cedula/i.test(endpoint)) {
+      return {
+        url: 'https://www.cedulaprofesional.sep.gob.mx/cedula/presidencia/indexAvanzada.action',
+        portalName: 'cedulaprofesional.sep.gob.mx',
+      };
+    }
+    return { url: 'https://www.gob.mx/', portalName: 'gob.mx' };
+  };
+
+  const handleCopyMobileField = async (label: string, val: string) => {
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedField(label);
+      setTimeout(() => setCopiedField((prev) => (prev === label ? null : prev)), 2000);
+    } catch {
+      // Ignorar si el navegador bloquea el portapapeles
+    }
   };
 
   const isMobileDevice = (): boolean => {
@@ -946,6 +990,11 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       );
     } else if (currentState === 'connecting') {
       speak('Conectando con el portal oficial. Por favor, mantén esta ventana abierta.');
+    } else if (currentState === 'mobile_browser') {
+      speak(
+        'Toca Abrir portal oficial en mi navegador para continuar tu trámite paso a paso con tus datos listos para copiar. Cuando termines, regresa a esta ventana y toca Ya terminé.',
+        autoListen
+      );
     } else if (currentState === 'error') {
       speak(
         `${errorMsg || 'Hubo una intermitencia en el portal oficial.'} Di reintentar o cancelar.`,
@@ -3535,6 +3584,79 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {/* 4. Estado: Modo Móvil / Tableta (abre en Safari/Chrome del dispositivo y regresa a la PWA) */}
+        {currentState === 'mobile_browser' && (
+          <div className="my-5 flex flex-col gap-4">
+            {(() => {
+              const portal = getMobilePortalInfo(rpaEndpoint);
+              const payloadEntries = Object.entries(rpaPayload || {}).filter(
+                ([k, v]) => k !== 'session_id' && v !== null && v !== undefined && String(v).trim() !== ''
+              );
+              return (
+                <>
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 text-left space-y-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-emerald-900">
+                      Portal oficial en tu dispositivo móvil
+                    </p>
+                    <p className="text-sm text-slate-800 leading-relaxed">
+                      Toca <strong>Abrir portal oficial en mi navegador</strong> para completar tu trámite directamente en <strong>{portal.portalName}</strong>. Al terminar, regresa a esta app y presiona <strong>Ya terminé</strong>.
+                    </p>
+                  </div>
+
+                  {payloadEntries.length > 0 && (
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 space-y-2 text-left">
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                        Tus datos listos para copiar
+                      </p>
+                      <div className="space-y-2">
+                        {payloadEntries.map(([key, val]) => {
+                          const strVal = String(val);
+                          const niceLabel = key.replace(/_/g, ' ').toUpperCase();
+                          return (
+                            <div
+                              key={key}
+                              className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 border border-slate-200"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-bold text-slate-500">{niceLabel}</p>
+                                <p className="text-sm font-bold text-slate-900 break-all">{strVal}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyMobileField(key, strVal)}
+                                className="shrink-0 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-200"
+                              >
+                                {copiedField === key ? '¡Copiado!' : 'Copiar'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <a
+                    href={portal.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex min-h-[52px] w-full items-center justify-center rounded-2xl bg-[#8A1538] px-6 text-base font-bold text-white shadow-lg hover:bg-[#5a0c24] transition"
+                  >
+                    Abrir portal oficial en mi navegador
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={handleFinishProcedure}
+                    className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-emerald-700 px-6 text-base font-bold text-white shadow hover:bg-emerald-800 transition"
+                  >
+                    Ya terminé · Regresar a GovAssist
+                  </button>
+                </>
+              );
+            })()}
           </div>
         )}
       </div>
