@@ -269,6 +269,7 @@ export default function VoiceAssistantUI() {
   const lastProcessedRef = useRef("");
   const wasListeningRef = useRef(false);
   const hiddenAtRef = useRef<number | null>(null);
+  const shouldResetOnReturnRef = useRef(false);
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const introTimersRef = useRef<NodeJS.Timeout[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -390,25 +391,46 @@ export default function VoiceAssistantUI() {
   useEffect(() => {
     if (!isTouchDevice) return;
     const handlePageHide = () => {
+      shouldResetOnReturnRef.current = true;
       returnToMainScreen();
+    };
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted || shouldResetOnReturnRef.current) {
+        shouldResetOnReturnRef.current = false;
+        returnToMainScreen();
+      }
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         hiddenAtRef.current = Date.now();
         if (!showCameraModal && !showHitlModal) {
+          shouldResetOnReturnRef.current = true;
+          if (sessionIdRef.current) {
+            resetChatSession(sessionIdRef.current);
+          }
+          try {
+            window.sessionStorage.clear();
+            window.localStorage.clear();
+          } catch {
+            // Ignorar
+          }
           returnToMainScreen();
         }
       } else if (document.visibilityState === 'visible') {
-        if (hiddenAtRef.current && Date.now() - hiddenAtRef.current > 90_000) {
+        const elapsed = hiddenAtRef.current ? Date.now() - hiddenAtRef.current : 0;
+        if (shouldResetOnReturnRef.current || elapsed > 30_000) {
+          shouldResetOnReturnRef.current = false;
           returnToMainScreen();
         }
         hiddenAtRef.current = null;
       }
     };
     window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [isTouchDevice, showCameraModal, showHitlModal, returnToMainScreen]);
