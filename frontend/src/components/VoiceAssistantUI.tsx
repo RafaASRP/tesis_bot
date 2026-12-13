@@ -221,6 +221,7 @@ export default function VoiceAssistantUI() {
   const [showHitlModal, setShowHitlModal] = useState(false);
   const [showSUSModal, setShowSUSModal] = useState(false);
   const [showCameraModal, setShowCameraModal] = useState(false);
+  const [cameraMode, setCameraMode] = useState<'curp' | 'semanas_imss'>('curp');
   const [activeProcedure, setActiveProcedure] = useState("Trámite Federal gob.mx");
   const [pendingRpa, setPendingRpa] = useState<{
     endpoint: string;
@@ -233,6 +234,7 @@ export default function VoiceAssistantUI() {
   const [isMicMuted, setIsMicMuted] = useState(false);
   const isMicMutedRef = useRef(false);
   const awaitingAnotherProcedureRef = useRef(false);
+  const pendingChainCommandRef = useRef<string | null>(null);
   
   const sessionIdRef = useRef<string>("");
   const taskStartRef = useRef<number>(Date.now());
@@ -404,8 +406,12 @@ export default function VoiceAssistantUI() {
       if (response.detected_intent) {
         setActiveProcedure(`Trámite: ${response.detected_intent.toUpperCase()}`);
       }
+      if (response.post_rpa_command) {
+        pendingChainCommandRef.current = response.post_rpa_command;
+      }
       
       if (response.action === "open_camera" && ENABLE_EXPERIMENTAL_OCR) {
+        setCameraMode(response.detected_intent === 'semanas_imss' ? 'semanas_imss' : 'curp');
         setMessages(prev => [...prev, { id: Date.now().toString(), text: response.reply, sender: 'bot' }]);
         setShowCameraModal(true);
         speak(response.reply);
@@ -423,7 +429,7 @@ export default function VoiceAssistantUI() {
           });
         }
         setShowHitlModal(true);
-        const hasPreGuideFlow = Boolean(response.rpa_endpoint && /^\/rpa\/(?:curp|acta$|llave-mx\/iniciar$)/i.test(response.rpa_endpoint));
+        const hasPreGuideFlow = Boolean(response.rpa_endpoint && /^\/rpa\/(?:curp|acta$|llave-mx\/iniciar$|nss$|imss$)/i.test(response.rpa_endpoint));
         if (!hasPreGuideFlow) {
           speak("Conectando con el portal oficial. Cuando se abra la ventana, primero haz clic en la casilla del captcha 'No soy un robot' y después presiona el botón Buscar.");
         }
@@ -477,6 +483,12 @@ export default function VoiceAssistantUI() {
     }
     await submitSUSSurvey(sessionIdRef.current, scores);
     setShowSUSModal(false);
+    if (pendingChainCommandRef.current) {
+      const chainCmd = pendingChainCommandRef.current;
+      pendingChainCommandRef.current = null;
+      void procesarPeticionBackend(chainCmd);
+      return;
+    }
     askForAnotherProcedure('¡Gracias por tu evaluación! ');
   };
 
@@ -502,14 +514,17 @@ export default function VoiceAssistantUI() {
         const finalText = smartFormatVoiceTranscript(cleanedRaw, isSpellingMode);
         if (finalText.length > 0 && finalText !== lastProcessedRef.current && !isProcessing) {
           stopListening();
-          procesarPeticionBackend(finalText);
+          const base = textInput.trim();
+          const combined = base ? (isSpellingMode ? `${base}${finalText}` : `${base} ${finalText}`) : finalText;
+          if (base) setTextInput('');
+          procesarPeticionBackend(combined);
         }
       }, waitMs);
     }
     return () => {
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     };
-  }, [transcript, alternatives, messages, isListening, isProcessing, isSpellingMode, stopListening, procesarPeticionBackend]);
+  }, [transcript, alternatives, messages, textInput, isListening, isProcessing, isSpellingMode, stopListening, procesarPeticionBackend]);
 
   const handleMicToggle = () => {
     if (isSpeaking) stopSpeaking();
@@ -799,7 +814,10 @@ export default function VoiceAssistantUI() {
                       const formatted = smartFormatVoiceTranscript(cleanedRaw, isSpellingMode);
                       if (formatted && !isProcessing) {
                         stopListening();
-                        procesarPeticionBackend(formatted);
+                        const base = textInput.trim();
+                        const combined = base ? (isSpellingMode ? `${base}${formatted}` : `${base} ${formatted}`) : formatted;
+                        if (base) setTextInput('');
+                        procesarPeticionBackend(combined);
                       }
                     }}
                     className="px-5 py-2.5 rounded-xl text-sm font-bold bg-emerald-700 text-white hover:bg-emerald-800 shadow-md transition-all focus:outline-none focus:ring-4 focus:ring-emerald-500/40"
@@ -914,6 +932,12 @@ export default function VoiceAssistantUI() {
             onSubmit={handleSUSSubmit}
             onCancel={() => {
               setShowSUSModal(false);
+              if (pendingChainCommandRef.current) {
+                const chainCmd = pendingChainCommandRef.current;
+                pendingChainCommandRef.current = null;
+                void procesarPeticionBackend(chainCmd);
+                return;
+              }
               askForAnotherProcedure();
             }}
           />
@@ -923,6 +947,7 @@ export default function VoiceAssistantUI() {
       {ENABLE_EXPERIMENTAL_OCR && (
         <ExperimentalCameraOCR
           isOpen={showCameraModal}
+          mode={cameraMode}
           onClose={() => setShowCameraModal(false)}
           onDataExtracted={(summaryText) => {
             procesarPeticionBackend(summaryText);

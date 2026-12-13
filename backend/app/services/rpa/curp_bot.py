@@ -285,6 +285,12 @@ class CurpBot:
             # 7. Escucha activa de los resultados oficiales emitidos por RENAPO
             found_curp = None
             for _ in range(120):
+                if page.is_closed():
+                    return {
+                        "success": False,
+                        "error": "Se cerró la ventana del portal de la CURP antes de terminar el trámite. Puedes presionar Reintentar conexión para abrirla de nuevo.",
+                        "is_simulated": False
+                    }
                 content = await page.content()
 
                 if "Los datos ingresados no son correctos" in content or "no se encuentra registrada" in content:
@@ -315,7 +321,7 @@ class CurpBot:
             if not found_curp:
                 return {
                     "success": False,
-                    "error": "No se obtuvo respuesta de RENAPO dentro del tiempo límite. No se devuelven datos simulados.",
+                    "error": "Se agotó el tiempo de espera antes de completar la consulta en el portal de la CURP. Puedes presionar Reintentar conexión para intentarlo de nuevo.",
                     "is_simulated": False
                 }
 
@@ -349,14 +355,21 @@ class CurpBot:
         except PlaywrightTimeoutError:
             return {
                 "success": False,
-                "error": "Tiempo de espera agotado al conectar con gob.mx.",
+                "error": "Se agotó el tiempo de espera al conectar con el portal de la CURP. Puedes presionar Reintentar conexión para intentarlo de nuevo.",
                 "is_simulated": False
             }
         except Exception as e:
             logger.error(f"Error en interacción RPA: {e}")
+            err_low = str(e).lower()
+            if "has been closed" in err_low or "target closed" in err_low or "target page" in err_low:
+                friendly = "Se cerró la ventana del portal de la CURP antes de terminar el trámite. Puedes presionar Reintentar conexión para abrirla de nuevo."
+            elif "timeout" in err_low:
+                friendly = "Se agotó el tiempo de espera en el portal de la CURP. Puedes presionar Reintentar conexión para intentarlo de nuevo."
+            else:
+                friendly = str(e)
             return {
                 "success": False,
-                "error": str(e),
+                "error": friendly,
                 "is_simulated": False
             }
         finally:

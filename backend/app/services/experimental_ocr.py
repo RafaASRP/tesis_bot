@@ -8,8 +8,10 @@ Puede eliminarse sin afectar el resto del sistema.
 import json
 import logging
 import os
+import re
 from typing import Any, Dict
 from groq import Groq
+from app.core.config import settings
 
 logger = logging.getLogger("govassist-experimental-ocr")
 
@@ -19,7 +21,7 @@ def extract_document_data_from_image(image_base64: str, document_hint: str = "do
     Analiza una imagen en Base64 en memoria volátil usando Groq Vision (si está configurado)
     y retorna los campos registrales extraídos.
     """
-    api_key = os.getenv("GROQ_API_KEY", "")
+    api_key = (os.getenv("GROQ_API_KEY", "") or settings.GROQ_API_KEY).strip()
     if not image_base64 or len(image_base64) < 50:
         return {
             "success": False,
@@ -43,8 +45,10 @@ def extract_document_data_from_image(image_base64: str, document_hint: str = "do
         }
 
     prompt = (
-        f"Eres un extractor OCR experimental para trámites en México (documento: {document_hint}). "
-        "Analiza la fotografía y devuelve ÚNICAMENTE un JSON válido con las claves: "
+        f"Eres un extractor OCR para trámites en México (documento presentado: {document_hint}). "
+        "Puede ser cualquier documento oficial que contenga la CURP (INE, constancia CURP, acta de nacimiento, licencia, pasaporte, cartilla, etc.). "
+        "Extrae con máxima precisión la clave CURP de 18 caracteres (4 letras, 6 dígitos, H/M/X, 5 letras, 1 alfanumérico, 1 dígito) "
+        "y devuelve ÚNICAMENTE un JSON válido con las claves: "
         "'curp', 'nombres', 'primer_apellido', 'segundo_apellido', 'fecha_nacimiento', 'estado', 'genero'. "
         "Si un campo no es legible o no aparece, asigna null. No incluyas explicaciones fuera del JSON."
     )
@@ -106,6 +110,10 @@ def extract_document_data_from_image(image_base64: str, document_hint: str = "do
                     if raw_content.lower().startswith("json"):
                         raw_content = raw_content[4:].strip()
                 extracted = json.loads(raw_content)
+                if isinstance(extracted, dict) and extracted.get("curp"):
+                    norm_curp = re.sub(r"[^A-Z0-9]", "", str(extracted["curp"]).upper())
+                    m_curp = re.search(r"[A-Z]{4}\d{6}[HMX][A-Z]{5}[A-Z0-9]\d", norm_curp)
+                    extracted["curp"] = m_curp.group(0) if m_curp else (norm_curp[:18] if len(norm_curp) >= 18 else extracted["curp"])
                 return {
                     "success": True,
                     "is_experimental": True,

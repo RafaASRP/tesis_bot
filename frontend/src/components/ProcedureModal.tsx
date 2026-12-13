@@ -49,11 +49,17 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
   const [llaveCurpGuideShown, setLlaveCurpGuideShown] = useState(false);
   const [llaveFinalGuideShown, setLlaveFinalGuideShown] = useState(false);
   const [paymentCaptchaGuideShown, setPaymentCaptchaGuideShown] = useState(false);
-  const [guideMode, setGuideMode] = useState<'curp' | 'acta_login' | 'acta_privacy' | 'acta_rfc_captcha' | 'acta_payment_captcha' | 'llave_curp_captcha' | 'llave_final_captcha' | null>(null);
+  const [guideMode, setGuideMode] = useState<'curp' | 'acta_login' | 'acta_privacy' | 'acta_rfc_captcha' | 'acta_payment_captcha' | 'llave_curp_captcha' | 'llave_final_captcha' | 'nss_captcha' | 'imss_captcha' | 'imss_constancia_captcha' | null>(null);
   const [guideCountdown, setGuideCountdown] = useState<number | null>(null);
   const [nssLinkInput, setNssLinkInput] = useState('');
   const [isDownloadingNss, setIsDownloadingNss] = useState(false);
   const [nssGuideStep, setNssGuideStep] = useState<1 | 2 | 3>(1);
+  const [needsImssToken, setNeedsImssToken] = useState(false);
+  const [imssTokenInput, setImssTokenInput] = useState('');
+  const [imssCodeConfirmStep, setImssCodeConfirmStep] = useState(false);
+  const [isSubmittingImssToken, setIsSubmittingImssToken] = useState(false);
+  const [needsImssReportType, setNeedsImssReportType] = useState(false);
+  const [selectedImssReportType, setSelectedImssReportType] = useState<'simple' | 'detallado'>('simple');
   const [llaveCurpInput, setLlaveCurpInput] = useState('');
   const [llaveCurpConfirmStep, setLlaveCurpConfirmStep] = useState(false);
   const [llaveDomStep, setLlaveDomStep] = useState<'pais' | 'cp' | 'calle' | 'ext' | 'int' | 'confirm'>('pais');
@@ -93,10 +99,38 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
   const actaSpeechSeqRef = useRef<number>(0);
   const voiceStepTimerRef = useRef<NodeJS.Timeout | null>(null);
   const ignoredTranscriptRef = useRef<string>('');
+  const voiceBaseTextRef = useRef<string>('');
 
   const isCurpGuide = Boolean(rpaEndpoint && /^\/rpa\/curp(?:\/datos|\/clave)?$/i.test(rpaEndpoint));
   const isActaGuide = Boolean(rpaEndpoint && /^\/rpa\/(?:acta|llave-mx\/iniciar)$/i.test(rpaEndpoint));
-  const hasPreGuide = isCurpGuide || isActaGuide;
+  const isNssGuide = Boolean(rpaEndpoint && /^\/rpa\/nss$/i.test(rpaEndpoint));
+  const isImssGuide = Boolean(rpaEndpoint && /^\/rpa\/imss$/i.test(rpaEndpoint));
+  const hasPreGuide = isCurpGuide || isActaGuide || isNssGuide || isImssGuide;
+
+  const getRepeatGuideText = (mode: typeof guideMode): string => {
+    switch (mode) {
+      case 'llave_final_captcha':
+        return 'Sin prisa. Observa la imagen de No soy un robot: tu contraseña ya fue ingresada; haz clic dentro del cuadrito blanco, si salen imágenes lee la indicación de arriba y presiona Verificar, y GovAssist presionará Crear cuenta en automático. Cuando estés listo, di continuar o presiona Entendido, abrir página ahora.';
+      case 'llave_curp_captcha':
+        return 'Sin prisa. Observa la imagen de No soy un robot: tu CURP ya está llena y aceptamos los términos; haz clic dentro del cuadrito blanco, resuelve las imágenes si aparecen y GovAssist presionará Validar CURP en automático. Cuando estés listo, di continuar o presiona Entendido, abrir página ahora.';
+      case 'acta_rfc_captcha':
+        return 'Sin prisa. Observa la imagen de No soy un robot: haz clic dentro del cuadrito blanco, si aparecen imágenes lee la indicación de arriba, selecciona únicamente las que te pida y presiona Verificar; al detectarlo, GovAssist descargará tu documento automáticamente. Cuando estés listo, di continuar o presiona Entendido, abrir página ahora.';
+      case 'acta_payment_captcha':
+        return 'Sin prisa. Observa la imagen de Soy humano: haz clic dentro del cuadrito blanco a la izquierda, si aparecen imágenes lee la indicación de arriba, selecciona las que te pida y presiona Verificar; al finalizar, GovAssist descargará tu comprobante en automático. Cuando estés listo, di continuar o presiona Entendido, abrir página ahora.';
+      case 'acta_privacy':
+        return 'Sin prisa. Observa las dos imágenes en pantalla: primero haz clic en el cuadrito blanco de No soy un robot, resuelve las imágenes si aparecen y presiona Verificar; después presiona el botón guinda que dice Siguiente para ver tus datos. Cuando estés listo, di continuar o presiona Entendido, abrir página ahora.';
+      case 'imss_constancia_captcha':
+        return 'Sin prisa. Observa las dos imágenes en pantalla: escribe el código de verificación de la imagen amarilla en la casilla blanca y presiona el botón Enviar constancia. Cuando estés listo, di continuar o presiona Entendido, abrir página ahora.';
+      case 'imss_captcha':
+        return 'Sin prisa. Observa las dos imágenes en pantalla: primero escribe en el espacio en blanco exactamente el texto que se muestra en la imagen del captcha, y después haz clic en el botón Continuar. Cuando estés listo, di continuar o presiona Entendido, abrir página ahora.';
+      case 'nss_captcha':
+        return 'Sin prisa. Observa las dos imágenes en pantalla: primero haz clic en la casilla blanca que dice Captura, escribe las letras y números de la imagen que ves a la izquierda, y después presiona el botón Continuar. Cuando estés listo, di continuar o presiona Entendido, abrir página ahora.';
+      case 'acta_login':
+        return 'Sin prisa. Observa la imagen de Soy humano: haz clic dentro del cuadrito blanco a la izquierda; si aparecen imágenes, lee la indicación de arriba, selecciona únicamente las que te pida y presiona Verificar. Cuando estés listo, di continuar o presiona Entendido, abrir página ahora.';
+      default:
+        return 'Sin prisa. Observa los tres pasos en pantalla: primero el ícono de las flechas azules de verificación, después el botón guinda con la lupa que dice Buscar, y si aparece el recuadro rojo de Captcha inválido, vuelve a presionar Buscar una vez más. Cuando estés listo, di continuar o presiona Entendido, abrir página ahora.';
+    }
+  };
 
   const handleStartProcedureNow = () => {
     setGuideCountdown(null);
@@ -125,6 +159,11 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     if (guideMode === 'llave_final_captcha') {
       setGuideMode(null);
       executeLlavePasswordSubmit();
+      return;
+    }
+    if (guideMode === 'imss_constancia_captcha') {
+      setGuideMode(null);
+      void executeImssReporte(selectedImssReportType);
       return;
     }
     setGuideMode(null);
@@ -178,11 +217,17 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       actaSpeechSeqRef.current += 1;
       if (voiceStepTimerRef.current) clearTimeout(voiceStepTimerRef.current);
       setShowCorreccionInfo(false);
+      setNeedsImssToken(false);
+      setImssTokenInput('');
+      setImssCodeConfirmStep(false);
+      setIsSubmittingImssToken(false);
+      setNeedsImssReportType(false);
+      setSelectedImssReportType('simple');
       return;
     }
 
     if (hasPreGuide && !guideConfirmed) {
-      setGuideMode(isActaGuide ? 'acta_login' : 'curp');
+      setGuideMode(isImssGuide ? 'imss_captcha' : isNssGuide ? 'nss_captcha' : isActaGuide ? 'acta_login' : 'curp');
       setCurrentState('pre_guide');
       return;
     }
@@ -201,6 +246,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
             setCurrentState('error');
             onProcedureError?.(msg);
           } else {
+            setNeedsImssToken(Boolean(res.data?.requires_token));
             setCurrentState('success');
           }
         })
@@ -274,6 +320,80 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     }
     allUrls.forEach((u) => handleDownloadUrl(u));
     handleFinishProcedure();
+  };
+
+  const executeImssReporte = async (reporteTipo: 'simple' | 'detallado') => {
+    setCurrentState('connecting');
+    setErrorMsg('');
+    try {
+      const res = await executeRPAProcedure('/rpa/imss/reporte', {
+        reporte_tipo: reporteTipo,
+        session_id: (rpaPayload?.session_id as string) || 'default_session',
+      });
+      setRpaResult(res);
+      if (!res.success) {
+        const msg = res.message || 'No se pudo completar la descarga en el portal del IMSS.';
+        setErrorMsg(msg);
+        setCurrentState('error');
+        onProcedureError?.(msg);
+      } else {
+        setCurrentState('success');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error de conexión con el servidor RPA.';
+      setErrorMsg(msg);
+      setCurrentState('error');
+      onProcedureError?.(msg);
+    }
+  };
+
+  const handleChooseImssReportType = (tipo: 'simple' | 'detallado') => {
+    stopSpeaking();
+    stopListening();
+    setSelectedImssReportType(tipo);
+    setNeedsImssReportType(false);
+    setGuideMode('imss_constancia_captcha');
+    setCurrentState('pre_guide');
+  };
+
+  const handleSubmitImssToken = async () => {
+    const cleaned = imssTokenInput.trim();
+    if (!cleaned || isSubmittingImssToken) return;
+    setIsSubmittingImssToken(true);
+    setErrorMsg('');
+    try {
+      const res = await executeRPAProcedure('/rpa/imss/token', {
+        token: cleaned,
+        session_id: (rpaPayload?.session_id as string) || 'default_session',
+      });
+      setRpaResult(res);
+      if (!res.success) {
+        setNeedsImssToken(false);
+        setImssCodeConfirmStep(false);
+        setErrorMsg(res.message);
+        setCurrentState('error');
+      } else if (res.data?.requires_token) {
+        setNeedsImssToken(true);
+        setImssCodeConfirmStep(false);
+        setImssTokenInput('');
+      } else if (res.data?.requires_report_type) {
+        setNeedsImssToken(false);
+        setImssCodeConfirmStep(false);
+        setNeedsImssReportType(true);
+        setCurrentState('success');
+      } else {
+        setNeedsImssToken(false);
+        setImssCodeConfirmStep(false);
+        setCurrentState('success');
+      }
+    } catch (err) {
+      setNeedsImssToken(false);
+      setImssCodeConfirmStep(false);
+      setErrorMsg(err instanceof Error ? err.message : 'Error enviando el número al portal del IMSS.');
+      setCurrentState('error');
+    } finally {
+      setIsSubmittingImssToken(false);
+    }
   };
 
   const handleFetchNssFromLink = async () => {
@@ -815,7 +935,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     }
     if (!ttsSupported) return;
 
-    const stateKey = `${currentState}|${guideMode || ''}|${nextActaStep || ''}|${llaveCurpConfirmStep}|${llaveDomStep}|${editingDomField || ''}|${llaveContactoStep}|${editingContactoField || ''}|${llavePassConfirmStep}|${actaDatosConfirmados}|${actaPayStep}|${editingPayField || ''}|${showCorreccionInfo}|${needsEmailVerification}|${nssGuideStep}|${rpaResult?.message || ''}`;
+    const stateKey = `${currentState}|${guideMode || ''}|${nextActaStep || ''}|${llaveCurpConfirmStep}|${llaveDomStep}|${editingDomField || ''}|${llaveContactoStep}|${editingContactoField || ''}|${llavePassConfirmStep}|${actaDatosConfirmados}|${actaPayStep}|${editingPayField || ''}|${showCorreccionInfo}|${needsEmailVerification}|${nssGuideStep}|${needsImssToken}|${imssCodeConfirmStep}|${needsImssReportType}|${rpaResult?.message || ''}`;
     if (lastSpokenKeyRef.current === stateKey) return;
     lastSpokenKeyRef.current = stateKey;
 
@@ -835,7 +955,13 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
           ? 'Último paso para descargar tu comprobante. Cuando se abra la ventana del gobierno, busca el recuadro que dice Soy humano y haz clic dentro del cuadrito blanco de la izquierda. Si aparecen imágenes, lee la indicación de arriba, selecciona únicamente las que te pida y presiona Verificar. Al terminar, GovAssist hará clic en descargar comprobante automáticamente. Di continuar cuando estés listo.'
           : guideMode === 'acta_privacy'
             ? 'Antes de continuar con el trámite de tu Acta, observa estas dos imágenes. Primero, haz clic dentro del cuadrito blanco de No soy un robot; si aparecen imágenes, lee la indicación de arriba, selecciona únicamente las que te pida y presiona Verificar. Después, presiona el botón guinda que dice Siguiente. Te daré unos segundos para verlas, o di continuar cuando estés listo.'
-            : guideMode === 'acta_login'
+            : guideMode === 'imss_constancia_captcha'
+              ? `Antes de abrir la pantalla final del IMSS, observa estas imágenes. GovAssist ya seleccionará tu reporte ${selectedImssReportType}. Cuando se abra la ventana, escribe en la casilla blanca el código de verificación que ves en la imagen amarilla y presiona Enviar constancia. Te daré unos segundos para verlo, o di continuar cuando estés listo.`
+              : guideMode === 'imss_captcha'
+                ? 'Antes de abrir el portal del IMSS para tus Semanas Cotizadas, observa estas imágenes. GovAssist ya llenará tu CURP, NSS, correo y celular en los campos correspondientes. Cuando se abra la ventana, primero escribe en el espacio en blanco el texto que se muestra en la imagen del captcha, y después haz clic en el botón Continuar. Te daré unos segundos para verlo, o di continuar cuando estés listo.'
+              : guideMode === 'nss_captcha'
+              ? 'Antes de abrir el portal del IMSS para tu Número de Seguridad Social, observa estas dos imágenes. GovAssist ya llenará tu CURP y tu correo. Cuando se abra la ventana, primero haz clic en la casilla blanca que dice Captura, escribe exactamente las letras y números de la imagen que ves en pantalla, y después presiona el botón Continuar. Te daré unos segundos para verlo, o di continuar cuando estés listo.'
+              : guideMode === 'acta_login'
               ? 'Antes de abrir Llave MX y tu Acta de Nacimiento, observa esta imagen. Cuando se abra la ventana del gobierno, busca el recuadro que dice Soy humano y haz clic dentro del cuadrito blanco de la izquierda. Si aparecen imágenes, lee con calma la indicación de arriba, selecciona únicamente las que te pida y presiona Verificar. Te daré unos segundos para verlo, o di continuar cuando estés listo.'
               : 'Antes de abrir la página de la CURP, observa estos tres pasos en pantalla. Primero, presiona el ícono de las flechas azules o la casilla de verificación para confirmar que eres una persona. Después, presiona el botón guinda con la lupa que dice Buscar. Y si te aparece el recuadro rojo de Captcha inválido, no te preocupes: solo vuelve a presionar el botón Buscar una vez más. Te daré unos segundos para verlos, o di continuar cuando estés listo.';
       speak(
@@ -991,6 +1117,23 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
             : 'Ahora sí, ¿confirmas que deseas abrir tu correo en el navegador para buscar el mensaje del IMSS? Indícame si deseas abrirlo o si ya terminaste.';
           speak(devPrompt, autoListen);
         }
+      } else if (needsImssToken) {
+        if (imssCodeConfirmStep) {
+          speak(
+            `Capturé el número ${imssTokenInput.split('').join(' ')}. ¿Es correcto? Indícame si es correcto para enviarlo o si deseas corregirlo.`,
+            autoListen
+          );
+        } else {
+          const numPrompt = rpaResult?.data?.token_error
+            ? 'El número ingresado no fue aceptado por el IMSS. Por favor verifica tu mensaje de texto y dime o escribe los 6 dígitos nuevamente.'
+            : 'Se envió un número de verificación de 6 dígitos por mensaje de texto a tu celular. Por favor dime o escribe los 6 dígitos que recibiste.';
+          speak(numPrompt, autoListen);
+        }
+      } else if (needsImssReportType) {
+        speak(
+          'Ya entramos a tu Constancia de Semanas Cotizadas. ¿Prefieres el reporte simple o el reporte detallado?',
+          autoListen
+        );
       } else {
         speak(
           `${rpaResult?.message || 'Trámite completado.'} Di descargar para guardar tu documento, o finalizar para continuar.`,
@@ -1005,7 +1148,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     llaveContactoStep, editingContactoField, llaveTel, llaveCorreo,
     llavePassConfirmStep, llavePassInput,
     actaDatosConfirmados, actaPayStep, editingPayField, showCorreccionInfo,
-    needsEmailVerification, nssGuideStep, rpaResult, errorMsg, actaDatos, pagoDatos, actaRfc,
+    needsEmailVerification, nssGuideStep, needsImssToken, imssCodeConfirmStep, needsImssReportType, selectedImssReportType, rpaResult, errorMsg, actaDatos, pagoDatos, actaRfc,
     speak, stopSpeaking, startListening, stopListening,
   ]);
 
@@ -1035,20 +1178,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
         stopListening();
         setGuideCountdown(null);
         lastSpokenKeyRef.current = '';
-        const repeatText =
-          guideMode === 'llave_final_captcha'
-            ? 'Sin prisa. Haz clic en el cuadrito blanco de No soy un robot y GovAssist presionará Crear cuenta en automático. Presiona el botón o di continuar cuando estés listo.'
-            : guideMode === 'llave_curp_captcha'
-            ? 'Sin prisa. Haz clic en el cuadrito blanco de No soy un robot y presiona el botón para validar tu CURP. Presiona el botón o di continuar cuando quieras abrir la página.'
-            : guideMode === 'acta_rfc_captcha'
-            ? 'Sin prisa. Haz clic en el cuadrito blanco de No soy un robot y GovAssist descargará tu documento en automático. Presiona el botón o di continuar cuando quieras abrir la página.'
-            : guideMode === 'acta_payment_captcha'
-            ? 'Sin prisa. Busca el recuadro que dice Soy humano y haz clic dentro del cuadrito blanco de la izquierda; GovAssist descargará tu comprobante. Presiona el botón o di continuar cuando quieras abrir la página.'
-            : guideMode === 'acta_privacy'
-              ? 'Sin prisa. Primero haz clic en No soy un robot y después presiona el botón guinda que dice Siguiente. Presiona el botón o di continuar cuando quieras abrir la página.'
-              : guideMode === 'acta_login'
-                ? 'Sin prisa. Busca el recuadro que dice Soy humano y haz clic dentro del cuadrito blanco de la izquierda. Presiona el botón o di continuar cuando quieras abrir la página.'
-                : 'Sin prisa. Primero presiona el ícono de las flechas azules y después el botón guinda que dice Buscar. Presiona el botón cuando quieras abrir la página.';
+        const repeatText = getRepeatGuideText(guideMode);
         speak(
           repeatText,
           () => {
@@ -1423,11 +1553,14 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
 
       if (voiceTargetField === 'poblacion') {
         const cleanLoc = raw.replace(/^(?:mi\s+(?:poblaci[oó]n|localidad)\s+es|vivo\s+en|es)\s+/i, '').trim();
-        setActaPoblacion(cleanLoc);
+        const combined = voiceBaseTextRef.current ? `${voiceBaseTextRef.current} ${cleanLoc}`.trim() : cleanLoc;
+        setActaPoblacion(combined);
         return;
       }
       if (voiceTargetField === 'rfc') {
-        setActaRfc(normalizeSpelledRfc(raw));
+        const rfcPart = normalizeSpelledRfc(raw);
+        const combined = voiceBaseTextRef.current ? `${voiceBaseTextRef.current}${rfcPart}`.slice(0, 13) : rfcPart;
+        setActaRfc(combined);
         return;
       }
 
@@ -1643,6 +1776,52 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       return;
     }
 
+    if (needsImssToken) {
+      if (imssCodeConfirmStep) {
+        if (isPositiveReply(low) || /\b(enviar|confirmar|continuar|listo|adelante)\b/.test(low)) {
+          ignoredTranscriptRef.current = raw;
+          stopListening();
+          void handleSubmitImssToken();
+        } else if (isNegativeReply(low) || /\b(corregir|cambiar|mal|error|otra)\b/.test(low)) {
+          ignoredTranscriptRef.current = raw;
+          stopListening();
+          setImssTokenInput('');
+          setImssCodeConfirmStep(false);
+        }
+      } else {
+        const digitWords: Record<string, string> = {
+          cero: '0', uno: '1', una: '1', dos: '2', tres: '3', cuatro: '4',
+          cinco: '5', seis: '6', siete: '7', ocho: '8', nueve: '9',
+        };
+        const normalizedWords = raw
+          .toLowerCase()
+          .split(/\s+/)
+          .map((w) => digitWords[w] ?? w)
+          .join('');
+        const digitsOnly = normalizedWords.replace(/\D/g, '');
+        if (digitsOnly.length === 6) {
+          ignoredTranscriptRef.current = raw;
+          stopListening();
+          setImssTokenInput(digitsOnly);
+          setImssCodeConfirmStep(true);
+        } else if (digitsOnly.length > 0 && digitsOnly.length < 6) {
+          setImssTokenInput(digitsOnly);
+        }
+      }
+      return;
+    }
+
+    if (needsImssReportType) {
+      if (/\b(detallad[oa]|completo)\b/.test(low)) {
+        ignoredTranscriptRef.current = raw;
+        handleChooseImssReportType('detallado');
+      } else if (/\b(simple|sencill[oa]|b[aá]sic[oa])\b/.test(low)) {
+        ignoredTranscriptRef.current = raw;
+        handleChooseImssReportType('simple');
+      }
+      return;
+    }
+
     // Pantalla final de descarga / finalizar
     if (/\b(descargar|comprobante|documento|pdf)\b/.test(low) || isPositiveReply(low)) {
       stopListening();
@@ -1668,7 +1847,10 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     if (isListening && voiceTargetField === field) {
       stopListening();
       setVoiceTargetField(null);
+      voiceBaseTextRef.current = '';
     } else {
+      voiceBaseTextRef.current =
+        field === 'poblacion' ? actaPoblacion.trim() : field === 'rfc' ? actaRfc.trim() : '';
       setVoiceTargetField(field);
       startListening();
     }
@@ -2030,7 +2212,13 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                         ? 'Último paso: Verificación para tu comprobante'
                         : guideMode === 'acta_privacy'
                           ? 'Antes de continuar con tu Acta'
-                          : guideMode === 'acta_login'
+                          : guideMode === 'imss_constancia_captcha'
+                            ? 'Antes de enviar tu constancia'
+                            : guideMode === 'imss_captcha'
+                              ? 'Antes de abrir el portal del IMSS'
+                            : guideMode === 'nss_captcha'
+                              ? 'Antes de abrir el portal del IMSS'
+                            : guideMode === 'acta_login'
                             ? 'Antes de abrir Llave MX y tu Acta'
                             : 'Antes de abrir la página de la CURP'}
               </h3>
@@ -2159,6 +2347,134 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                   </p>
                 </div>
               </div>
+            ) : guideMode === 'imss_constancia_captcha' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="flex flex-col items-center rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 text-center">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-amber-600 text-sm font-bold text-white mb-2">
+                    1
+                  </span>
+                  <div className="flex flex-col gap-2 w-full items-center justify-center rounded-xl bg-white px-2 py-2 shadow-sm border border-slate-200">
+                    <img
+                      src="/guides/imss-captcha.png"
+                      alt="Imagen del código de verificación"
+                      className="max-h-10 w-auto object-contain"
+                    />
+                    <img
+                      src="/guides/imss-casilla.png"
+                      alt="Espacio en blanco para escribir el código"
+                      className="max-h-8 w-4/5 object-contain"
+                    />
+                  </div>
+                  <p className="mt-3 text-sm font-bold text-slate-900">
+                    Primero: Código de verificación
+                  </p>
+                  <p className="mt-1 text-xs text-slate-700 leading-relaxed">
+                    Escribe el código que ves en la imagen dentro del espacio en blanco (respetando mayúsculas y minúsculas).
+                  </p>
+                </div>
+
+                <div className="flex flex-col items-center rounded-2xl border-2 border-[#8A1538]/30 bg-[#8A1538]/5 p-4 text-center">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#8A1538] text-sm font-bold text-white mb-2">
+                    2
+                  </span>
+                  <div className="flex h-20 items-center justify-center rounded-xl bg-white px-4 py-2 shadow-sm border border-slate-200">
+                    <span className="rounded border-2 border-[#8A1538] bg-white px-4 py-2 text-sm font-bold text-[#8A1538]">
+                      Enviar constancia
+                    </span>
+                  </div>
+                  <p className="mt-3 text-sm font-bold text-slate-900">
+                    Después: Enviar constancia
+                  </p>
+                  <p className="mt-1 text-xs text-slate-700 leading-relaxed">
+                    GovAssist seleccionará tu <strong>reporte {selectedImssReportType}</strong>. Solo presiona <strong>Enviar constancia</strong>.
+                  </p>
+                </div>
+              </div>
+            ) : guideMode === 'imss_captcha' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="flex flex-col items-center rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 text-center">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-amber-600 text-sm font-bold text-white mb-2">
+                    1
+                  </span>
+                  <div className="flex flex-col gap-2 w-full items-center justify-center rounded-xl bg-white px-2 py-2 shadow-sm border border-slate-200">
+                    <img
+                      src="/guides/imss-captcha.png"
+                      alt="Imagen del captcha con letras y números"
+                      className="max-h-10 w-auto object-contain"
+                    />
+                    <img
+                      src="/guides/imss-casilla.png"
+                      alt="Espacio en blanco para escribir el captcha"
+                      className="max-h-8 w-4/5 object-contain"
+                    />
+                  </div>
+                  <p className="mt-3 text-sm font-bold text-slate-900">
+                    Primero: Escribe el captcha
+                  </p>
+                  <p className="mt-1 text-xs text-slate-700 leading-relaxed">
+                    Coloca el texto que se muestra en la imagen dentro del espacio en blanco (respetando mayúsculas y minúsculas).
+                  </p>
+                </div>
+
+                <div className="flex flex-col items-center rounded-2xl border-2 border-[#8A1538]/30 bg-[#8A1538]/5 p-4 text-center">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#8A1538] text-sm font-bold text-white mb-2">
+                    2
+                  </span>
+                  <div className="flex h-20 items-center justify-center rounded-xl bg-white px-4 py-2 shadow-sm border border-slate-200">
+                    <img
+                      src="/guides/imss-continuar.png"
+                      alt="Botón con borde guinda que dice Continuar"
+                      className="h-12 w-auto object-contain"
+                    />
+                  </div>
+                  <p className="mt-3 text-sm font-bold text-slate-900">
+                    Después: Botón Continuar
+                  </p>
+                  <p className="mt-1 text-xs text-slate-700 leading-relaxed">
+                    Una vez escrito el texto, haz clic en el botón <strong>Continuar</strong>.
+                  </p>
+                </div>
+              </div>
+            ) : guideMode === 'nss_captcha' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="flex flex-col items-center rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 text-center">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-amber-600 text-sm font-bold text-white mb-2">
+                    1
+                  </span>
+                  <div className="flex h-20 w-full items-center justify-center rounded-xl bg-white px-2 py-2 shadow-sm border border-slate-200">
+                    <img
+                      src="/guides/nss-captcha.png"
+                      alt="Imagen del captcha y casilla Captura al lado"
+                      className="max-h-14 w-full object-contain"
+                    />
+                  </div>
+                  <p className="mt-3 text-sm font-bold text-slate-900">
+                    Primero: Casilla &ldquo;Captura&rdquo;
+                  </p>
+                  <p className="mt-1 text-xs text-slate-700 leading-relaxed">
+                    Haz clic en la casilla <strong>Captura</strong> (a la derecha de la imagen) y escribe las letras y números que veas en pantalla.
+                  </p>
+                </div>
+
+                <div className="flex flex-col items-center rounded-2xl border-2 border-[#8A1538]/30 bg-[#8A1538]/5 p-4 text-center">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#8A1538] text-sm font-bold text-white mb-2">
+                    2
+                  </span>
+                  <div className="flex h-20 items-center justify-center rounded-xl bg-white px-4 py-2 shadow-sm border border-slate-200">
+                    <img
+                      src="/guides/nss-continuar.png"
+                      alt="Botón con borde guinda que dice Continuar"
+                      className="h-12 w-auto object-contain"
+                    />
+                  </div>
+                  <p className="mt-3 text-sm font-bold text-slate-900">
+                    Después: Botón Continuar
+                  </p>
+                  <p className="mt-1 text-xs text-slate-700 leading-relaxed">
+                    Una vez escrito el texto, haz clic en el botón <strong>Continuar</strong>.
+                  </p>
+                </div>
+              </div>
             ) : guideMode === 'acta_login' ? (
               <div className="flex flex-col items-center rounded-2xl border-2 border-teal-200 bg-teal-50/60 p-5 text-center">
                 <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-teal-700 text-sm font-bold text-white mb-3">
@@ -2251,7 +2567,13 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                     ? `Abriendo verificación del comprobante en ${guideCountdown} segundos...`
                     : guideMode === 'acta_privacy'
                       ? `Abriendo la verificación del Acta en ${guideCountdown} segundos...`
-                      : guideMode === 'acta_login'
+                      : guideMode === 'imss_constancia_captcha'
+                        ? `Abriendo tu reporte ${selectedImssReportType} en ${guideCountdown} segundos...`
+                        : guideMode === 'imss_captcha'
+                          ? `Abriendo el portal de Semanas Cotizadas en ${guideCountdown} segundos...`
+                        : guideMode === 'nss_captcha'
+                          ? `Abriendo el portal del IMSS en ${guideCountdown} segundos...`
+                        : guideMode === 'acta_login'
                         ? `Abriendo Llave MX en ${guideCountdown} segundos...`
                         : `Abriendo la página de la CURP en ${guideCountdown} segundos...`}
               </p>
@@ -2270,20 +2592,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                 onClick={() => {
                   setGuideCountdown(null);
                   lastSpokenKeyRef.current = '';
-                  const repeatClickText =
-                    guideMode === 'llave_final_captcha'
-                      ? 'Sin prisa. Haz clic en el cuadrito blanco de No soy un robot y GovAssist presionará Crear cuenta en automático. Presiona el botón cuando estés listo.'
-                      : guideMode === 'llave_curp_captcha'
-                      ? 'Sin prisa. Haz clic en el cuadrito blanco de No soy un robot y presiona el botón para validar tu CURP. Presiona el botón cuando estés listo.'
-                      : guideMode === 'acta_rfc_captcha'
-                      ? 'Sin prisa. Haz clic en el cuadrito blanco de No soy un robot y GovAssist descargará tu documento en automático. Presiona el botón cuando estés listo.'
-                      : guideMode === 'acta_payment_captcha'
-                      ? 'Sin prisa. Haz clic en el cuadrito blanco de Soy humano y GovAssist descargará tu comprobante en automático. Presiona el botón cuando estés listo.'
-                      : guideMode === 'acta_privacy'
-                        ? 'Sin prisa. Primero haz clic en No soy un robot y después presiona el botón guinda que dice Siguiente. Presiona el botón cuando estés listo.'
-                        : guideMode === 'acta_login'
-                          ? 'Sin prisa. Observa la imagen: haz clic dentro del cuadrito blanco a la izquierda de Soy humano. Presiona el botón cuando estés listo.'
-                          : 'Sin prisa. Observa las tres imágenes: primero el ícono de las flechas azules, después el botón guinda que dice Buscar, y si aparece el aviso rojo de Captcha inválido, vuelve a presionar Buscar una vez más. Presiona el botón cuando estés listo.';
+                  const repeatClickText = getRepeatGuideText(guideMode);
                   speak(
                     repeatClickText,
                     () => { if (sttSupported) startListening(); }
@@ -3008,6 +3317,99 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                 </div>
               )}
 
+              {needsImssToken && (
+                <div className="rounded-2xl border border-amber-300 bg-amber-50/70 p-4 text-left space-y-3">
+                  <p className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                    Número de verificación SMS (IMSS)
+                  </p>
+                  {!imssCodeConfirmStep ? (
+                    <>
+                      <p className="text-sm text-slate-800 leading-relaxed">
+                        Ingresa o dicta el número de <strong>6 dígitos</strong> que se envió a tu teléfono celular
+                        {rpaResult?.data?.telefono ? ` (${String(rpaResult.data.telefono)})` : ''}:
+                      </p>
+                      {Boolean(rpaResult?.data?.token_error) && (
+                        <div className="rounded-xl border border-rose-300 bg-rose-50 p-2.5 text-xs font-semibold text-rose-800">
+                          El número anterior no coincidió. Revisa tu mensaje de texto e inténtalo de nuevo.
+                        </div>
+                      )}
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={imssTokenInput}
+                        onChange={(e) => setImssTokenInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="6 dígitos (ej. 863095)"
+                        className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-center text-lg font-bold tracking-widest text-slate-900 focus:border-[#8A1538] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={!/^\d{6}$/.test(imssTokenInput.trim())}
+                        onClick={() => setImssCodeConfirmStep(true)}
+                        className="flex min-h-[48px] w-full items-center justify-center rounded-xl bg-[#8A1538] px-4 text-base font-bold text-white shadow hover:bg-[#5a0c24] disabled:opacity-50 transition"
+                      >
+                        Continuar ({imssTokenInput.length}/6 dígitos)
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-center">
+                        <p className="text-xs font-bold text-blue-900 uppercase">¿Es correcto este número?</p>
+                        <p className="mt-1 text-xl font-black tracking-widest font-mono text-slate-900">{imssTokenInput}</p>
+                      </div>
+                      <div className="flex gap-3">
+                        <button
+                          type="button"
+                          disabled={isSubmittingImssToken}
+                          onClick={handleSubmitImssToken}
+                          className="flex-1 min-h-[48px] rounded-2xl bg-emerald-700 px-4 text-base font-bold text-white shadow hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          {isSubmittingImssToken ? 'Validando...' : 'Sí, es correcto'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSubmittingImssToken}
+                          onClick={() => {
+                            setImssTokenInput('');
+                            setImssCodeConfirmStep(false);
+                          }}
+                          className="flex-1 min-h-[48px] rounded-2xl bg-rose-700 px-4 text-base font-bold text-white shadow hover:bg-rose-800 disabled:opacity-50"
+                        >
+                          No, corregir
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {needsImssReportType && (
+                <div className="rounded-2xl border border-emerald-300 bg-emerald-50/70 p-4 text-left space-y-3">
+                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-900">
+                    Tipo de Constancia de Semanas Cotizadas
+                  </p>
+                  <p className="text-sm text-slate-800 leading-relaxed">
+                    Elige cómo deseas descargar tu constancia:
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleChooseImssReportType('simple')}
+                      className="flex-1 min-h-[50px] rounded-2xl bg-[#003B5C] px-4 text-base font-bold text-white shadow hover:bg-[#002a42] transition"
+                    >
+                      Reporte simple
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChooseImssReportType('detallado')}
+                      className="flex-1 min-h-[50px] rounded-2xl bg-[#8A1538] px-4 text-base font-bold text-white shadow hover:bg-[#5a0c24] transition"
+                    >
+                      Reporte detallado
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {needsEmailVerification && (
                 <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left space-y-3">
                   {nssGuideStep === 1 ? (
@@ -3141,13 +3543,15 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                   Descargar Documento Oficial (PDF)
                 </button>
               ) : null}
-              <button
-                type="button"
-                onClick={handleFinishProcedure}
-                className="text-sm font-semibold text-slate-500 hover:text-slate-800"
-              >
-                Finalizar trámite
-              </button>
+              {!needsImssToken && !needsImssReportType && (
+                <button
+                  type="button"
+                  onClick={handleFinishProcedure}
+                  className="text-sm font-semibold text-slate-500 hover:text-slate-800"
+                >
+                  Finalizar trámite
+                </button>
+              )}
             </div>
           </div>
         )}

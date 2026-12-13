@@ -92,6 +92,15 @@ class SemanasImssRequest(BaseModel):
     curp: str = Field(..., min_length=18, max_length=18, description="CURP del asegurado")
     nss: str = Field(..., min_length=11, max_length=11, description="Número de Seguridad Social a 11 dígitos")
     correo: str = Field(..., description="Correo electrónico del solicitante para recepción oficial")
+    telefono: str = Field(..., min_length=10, max_length=10, description="Teléfono celular registrado en el IMSS a 10 dígitos")
+    session_id: str = Field(default="default_session")
+
+class SemanasImssTokenRequest(BaseModel):
+    token: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$", description="Número de verificación SMS de 6 dígitos enviado por el IMSS")
+    session_id: str = Field(default="default_session")
+
+class SemanasImssReporteRequest(BaseModel):
+    reporte_tipo: str = Field(..., pattern="^(simple|detallado)$", description="Tipo de reporte: simple o detallado")
     session_id: str = Field(default="default_session")
 
 class NssRequest(BaseModel):

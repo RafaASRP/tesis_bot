@@ -44,3 +44,7 @@ class ChatResponse(BaseModel):
         default=None,
         description="Carga útil validada para invocar el endpoint RPA"
     )
+    post_rpa_command: Optional[str] = Field(
+        default=None,
+        description="Comando interno para encadenar otro trámite al finalizar el actual"
+    )

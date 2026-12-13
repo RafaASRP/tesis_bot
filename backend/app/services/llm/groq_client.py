@@ -3,7 +3,7 @@ import re
 import json
 import logging
 import unicodedata
-from typing import Any, Dict, Tuple, Optional
+from typing import Any, Dict, List, Tuple, Optional
 from pydantic import BaseModel, Field
 from groq import Groq
 
@@ -26,6 +26,8 @@ class SessionState(BaseModel):
     correcting_field: Optional[str] = None
     slots: CurpSlots = Field(default_factory=CurpSlots)
     procedure_data: Dict[str, Any] = Field(default_factory=dict)
+    pending_followup_procedures: List[str] = Field(default_factory=list)
+    return_to_procedure: Optional[str] = None
 
 
 class _NLPEngineStub:
@@ -808,15 +810,12 @@ PROCEDURE_GUIDES: Dict[str, Dict[str, object]] = {
     },
     "semanas_imss": {
         "name": "Semanas Cotizadas del IMSS",
-        "required_data": ["curp", "nss", "correo"],
+        "required_data": ["curp", "nss", "correo", "telefono"],
         "reply": (
-            "Para solicitar tu Constancia de Semanas Cotizadas del IMSS necesitas tres datos: "
-            "tu CURP de 18 caracteres, tu Número de Seguridad Social (NSS) de 11 dígitos y tu correo electrónico."
-        ),
-        "follow_up_reply": (
-            "¿Cómo prefieres empezar? Puedes decirme tus datos iniciando por tu CURP, "
-            "decir 'mostrar documento' si tienes tu INE a la mano, "
-            "o decir 'no sé mi NSS' si necesitas obtener tu Número de Seguridad Social primero."
+            "Para solicitar tu Constancia de Semanas Cotizadas del IMSS necesitas cuatro datos: "
+            "tu CURP de 18 caracteres, tu Número de Seguridad Social (NSS) de 11 dígitos, "
+            "tu correo electrónico y tu número de teléfono celular registrado en el IMSS a 10 dígitos. "
+            "¿Ya cuentas con ellos?"
         ),
     },
     "nss": {
@@ -824,7 +823,8 @@ PROCEDURE_GUIDES: Dict[str, Dict[str, object]] = {
         "required_data": ["curp", "correo"],
         "reply": (
             "Para localizar o tramitar tu Número de Seguridad Social (NSS), dime tu CURP y tu correo electrónico, "
-            "o di 'mostrar documento' si tienes tu INE a la mano."
+            "o di 'mostrar documento' si tienes algún documento con tu CURP a la mano. "
+            "Toma en cuenta que al mostrar el documento solo se tomará tu CURP y después tendrás que proporcionar tu correo electrónico."
         ),
     },
     "pasaporte": {
@@ -936,6 +936,20 @@ def _answer_with_rag(query: str, api_key: str) -> Tuple[Optional[str], list[str]
 
 def process_chat_turn(messages_history: list, session_id: str = "default_session") -> Dict[str, object]:
     """Procesa un turno conversacional devolviendo la respuesta y metadatos estructurados."""
+    result = _process_chat_turn_core(messages_history, session_id=session_id)
+    state = SESSION_STATES.get(session_id)
+    if state and result.get("action") == "execute_rpa" and result.get("detected_intent") in ("curp", "nss"):
+        if state.pending_followup_procedures:
+            next_proc = state.pending_followup_procedures.pop(0)
+            result["post_rpa_command"] = f"__chain_next__:{next_proc}"
+        elif state.return_to_procedure == "semanas_imss":
+            state.return_to_procedure = None
+            result["post_rpa_command"] = "__chain_return__:semanas_imss"
+    return result
+
+
+def _process_chat_turn_core(messages_history: list, session_id: str = "default_session") -> Dict[str, object]:
+    """Núcleo del turno conversacional devolviendo la respuesta y metadatos estructurados."""
     api_key = os.getenv("GROQ_API_KEY", "")
     is_offline = nlp_engine.client is None and (not api_key or "invalid" in api_key.lower())
 
@@ -960,6 +974,54 @@ def process_chat_turn(messages_history: list, session_id: str = "default_session
         SESSION_STATES[session_id] = SessionState()
 
     state = SESSION_STATES[session_id]
+
+    # Encadenamiento automático al terminar un trámite previo (CURP / NSS -> segundo trámite o regreso a Semanas Cotizadas)
+    if last_msg == "__chain_next__:nss":
+        state.status = "collecting_procedure"
+        state.intent = "nss"
+        state.procedure_data = {}
+        return {
+            "reply": (
+                "¡Excelente, ya terminamos con tu CURP! Ahora pasemos al segundo trámite para obtener tu Número de Seguridad Social (NSS). "
+                "Dime tu CURP y tu correo electrónico, o di 'mostrar documento' si tienes algún documento con tu CURP a la mano. "
+                "Toma en cuenta que al mostrar el documento solo se tomará tu CURP y después tendrás que proporcionar tu correo electrónico."
+            ),
+            "detected_intent": "nss",
+            "required_data": ["curp", "correo"],
+            "is_fallback": is_offline,
+            "sources": ["serviciosdigitales.imss.gob.mx"],
+        }
+    if last_msg == "__chain_next__:curp":
+        state.status = "collecting_curp_method"
+        state.intent = "curp"
+        state.slots = CurpSlots()
+        state.procedure_data = {}
+        return {
+            "reply": (
+                "¡Excelente, ya terminamos con tu NSS! Ahora pasemos al segundo trámite para obtener tu CURP. "
+                "Para consultar tu CURP tienes tres opciones: 1. Decirme tu clave CURP si ya la tienes. "
+                "2. Decir 'tengo mi INE' o 'mostrar documento' para usar la cámara. 3. Dar tus datos personales paso a paso. ¿Cuál opción prefieres?"
+            ),
+            "detected_intent": "curp",
+            "required_data": [],
+            "is_fallback": is_offline,
+            "sources": ["gob.mx/curp"],
+        }
+    if last_msg == "__chain_return__:semanas_imss":
+        state.status = "collecting_procedure"
+        state.intent = "semanas_imss"
+        state.procedure_data = {"_imss_stage": "choosing_input_method"}
+        return {
+            "reply": (
+                "¡Listo! Ya obtuviste los datos necesarios, así que ya puedes continuar con tu trámite de Semanas Cotizadas del IMSS. "
+                "¿Cómo prefieres ingresar tus datos? Puedes decir 'mostrar documento' si tienes un documento donde aparezcan tu CURP y tu NSS "
+                "(recuerda que después de extraerlos igual te pediré tu correo electrónico), o decir 'decir mis datos' para dármelos paso a paso."
+            ),
+            "detected_intent": "semanas_imss",
+            "required_data": ["curp", "nss", "correo"],
+            "is_fallback": is_offline,
+            "sources": ["imss.gob.mx"],
+        }
 
     # Detección de equivocación o solicitud explícita de cambiar de trámite en cualquier momento
     detected = detect_procedure_intent(last_msg)
@@ -1030,6 +1092,8 @@ def process_chat_turn(messages_history: list, session_id: str = "default_session
         if detected in PROCEDURE_GUIDES:
             state.status = "collecting_procedure"
             state.intent = detected
+            if detected == "semanas_imss":
+                state.procedure_data["_imss_stage"] = "awaiting_req_confirm"
             guide = PROCEDURE_GUIDES[detected]
             payload: Dict[str, object] = {
                 "reply": str(guide["reply"]),
@@ -1104,15 +1168,16 @@ def process_chat_turn(messages_history: list, session_id: str = "default_session
     if state.status == "choosing_input_method":
         camera_triggers = [
             "ine", "credencial", "elector", "curp anterior", "documento",
-            "camara", "cámara", "foto", "fotografia", "fotografía", "pantalla", "mostrar", "escanear"
+            "licencia", "cartilla", "pasaporte", "camara", "cámara",
+            "foto", "fotografia", "fotografía", "pantalla", "mostrar", "escanear"
         ]
         if any(t in msg_lower for t in camera_triggers):
             state.status = "collecting"
             state.last_prompted_slot = "nombres"
             return {
                 "reply": (
-                    "¡Perfecto! Abriendo la cámara. Por favor presenta tu credencial de elector (INE) o documento "
-                    "frente a la pantalla para capturar la fotografía y extraer tus datos automáticamente."
+                    "¡Perfecto! Abriendo la cámara. Por favor muestra cualquier documento oficial que tenga tu CURP "
+                    "(como tu INE, CURP anterior, licencia o acta) frente a la pantalla para extraer tu CURP automáticamente."
                 ),
                 "detected_intent": "curp",
                 "required_data": [],
@@ -1291,19 +1356,46 @@ def process_chat_turn(messages_history: list, session_id: str = "default_session
             "sources": ["gob.mx/curp"],
         }
 
-    # Si el usuario envía datos extraídos por fotografía (OCR experimental), precargar slots de CURP
+    # Si el usuario envía datos extraídos por fotografía (OCR experimental), lanzar consulta directa (ya validada en cámara)
     if last_msg.startswith("Datos extraídos de mi") and state.status == "collecting":
+        if state.intent == "curp":
+            clave_ocr, _ = _extract_curp_from_text(last_msg)
+            if clave_ocr:
+                state.status = "idle"
+                state.procedure_data.pop("curp_clave", None)
+                return {
+                    "reply": (
+                        f"Clave CURP confirmada ({clave_ocr}). "
+                        "Estamos conectando con el portal oficial de gob.mx para realizar tu consulta por clave."
+                    ),
+                    "detected_intent": "curp",
+                    "required_data": [],
+                    "is_fallback": is_offline,
+                    "sources": ["gob.mx/curp"],
+                    "action": "execute_rpa",
+                    "rpa_endpoint": "/rpa/curp/clave",
+                    "rpa_payload": {"curp": clave_ocr, "session_id": session_id},
+                }
         _apply_ocr_text_to_curp_slots(last_msg, state.slots)
 
     # Manejo de captura multi-turno para Acta, IMSS, Pasaporte y Cédula
     if state.status == "collecting_procedure":
         camera_triggers = [
             "mostrar documento", "tengo mi ine", "tengo ine", "abrir camara", "abrir cámara",
-            "tomar foto", "escanear", "frente a la pantalla"
+            "camara", "cámara", "tomar foto", "foto", "fotografia", "fotografía",
+            "escanear", "frente a la pantalla", "licencia", "cartilla"
         ]
-        if any(t in msg_lower for t in camera_triggers):
+        wants_camera_doc = bool(
+            re.search(r"\b(?:mostrar|ense[ñn]ar|usar|tengo)\s+(?:un|una|mi|el)?\s*(?:documento|ine|credencial)\b", msg_lower)
+        )
+        if wants_camera_doc or any(t in msg_lower for t in camera_triggers):
+            camera_reply = (
+                "¡Perfecto! Abriendo la cámara. Muestra tu constancia de semanas cotizadas anterior u otro documento donde aparezcan tu CURP y tu NSS frente a la pantalla para extraerlos."
+                if state.intent == "semanas_imss"
+                else "¡Perfecto! Abriendo la cámara. Muestra cualquier documento que tenga tu CURP frente a la pantalla para extraerla."
+            )
             return {
-                "reply": "¡Perfecto! Abriendo la cámara para que presentes tu documento frente a la pantalla y extraer los datos.",
+                "reply": camera_reply,
                 "detected_intent": state.intent,
                 "required_data": [],
                 "is_fallback": True,
@@ -1888,20 +1980,411 @@ def _handle_other_procedure_turn(
                 "sources": ["serviciosdigitales.imss.gob.mx"],
             }
 
-        nss_match = re.search(r"\b\d{11}\b", digits_compact) or re.search(r"\b\d{11}\b", spelled_alnum) or re.search(r"\b\d{11}\b", last_msg)
-        if nss_match:
-            pdata["nss"] = nss_match.group(0)
+        is_camera_doc = last_msg.startswith("Datos extraídos de mi")
+        if is_camera_doc:
+            if pdata.get("curp"):
+                pdata["imss_curp_confirmed"] = True
+                pdata.pop("_confirming_imss_curp", None)
+        nss_match = (
+            re.search(r"\b\d{11}\b", digits_compact)
+            or re.search(r"\b\d{11}\b", spelled_alnum)
+            or re.search(r"\b\d{11}\b", last_msg)
+        )
+        if not nss_match and is_camera_doc:
+            labeled_nss = re.search(r"nss\s*:\s*([\d\s-]{11,16})", last_msg, re.IGNORECASE)
+            if labeled_nss:
+                nss_digits = re.sub(r"\D", "", labeled_nss.group(1))
+                if len(nss_digits) == 11:
+                    pdata["nss"] = nss_digits
+                    pdata["imss_nss_confirmed"] = True
+                    pdata.pop("_confirming_imss_nss", None)
+        elif nss_match:
+            if pdata.get("_confirming_imss_nss") and nss_match.group(0) != pdata.get("nss"):
+                pdata["nss"] = nss_match.group(0)
+                return {
+                    "reply": f"Actualicé tu NSS a: {pdata['nss']}. ¿Es correcto ahora? Indícame si es correcto o si deseas corregirlo.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["confirm_imss_nss"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            if not pdata.get("nss"):
+                pdata["nss"] = nss_match.group(0)
+            if is_camera_doc:
+                pdata["imss_nss_confirmed"] = True
+                pdata.pop("_confirming_imss_nss", None)
         email_match = re.search(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+", spelled_email)
-        if email_match:
-            pdata["correo"] = email_match.group(0)
+        if email_match and not pdata.get("_confirming_imss_telefono"):
+            if pdata.get("_confirming_imss_correo") and email_match.group(0) != pdata.get("correo"):
+                pdata["correo"] = email_match.group(0)
+                return {
+                    "reply": f"Actualicé tu correo electrónico a: {pdata['correo']}. ¿Es correcto ahora? Indícame si es correcto o si deseas corregirlo.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["confirm_imss_correo"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            if not pdata.get("correo"):
+                pdata["correo"] = email_match.group(0)
+        if not nss_match and not is_camera_doc and not pdata.get("_confirming_imss_correo"):
+            phone_match = (
+                re.search(r"\b\d{10}\b", digits_compact)
+                or re.search(r"\b\d{10}\b", spelled_alnum)
+                or re.search(r"\b\d{10}\b", last_msg)
+            )
+            if phone_match:
+                if pdata.get("_confirming_imss_telefono") and phone_match.group(0) != pdata.get("telefono"):
+                    pdata["telefono"] = phone_match.group(0)
+                    return {
+                        "reply": f"Actualicé tu número de teléfono celular a: {pdata['telefono']}. ¿Es correcto ahora? Indícame si es correcto o si deseas corregirlo.",
+                        "detected_intent": "semanas_imss",
+                        "required_data": ["confirm_imss_telefono"],
+                        "is_fallback": is_offline,
+                        "sources": ["imss.gob.mx"],
+                    }
+                if not pdata.get("telefono"):
+                    pdata["telefono"] = phone_match.group(0)
 
-        missing = [k for k in ("curp", "nss", "correo") if not pdata.get(k)]
+        has_any_data_now = bool(
+            pdata.get("curp") or pdata.get("nss") or pdata.get("correo") or pdata.get("telefono")
+        )
+        imss_stage = pdata.get("_imss_stage")
+
+        if imss_stage == "awaiting_req_confirm" and not has_any_data_now:
+            lacks_reqs = bool(
+                re.search(
+                    r"\b(no|ninguno|ninguna|no\s+los\s+tengo|no\s+tengo|no\s+cuento|me\s+falta|me\s+faltan|tampoco|aun\s+no|todavia\s+no|todav[ií]a\s+no)\b",
+                    low_msg,
+                )
+            )
+            if lacks_reqs:
+                mentions_curp = "curp" in low_msg
+                mentions_nss = bool(re.search(r"\b(nss|seguridad social|numero de seguro|número de seguro)\b", low_msg))
+                mentions_both = bool(re.search(r"\b(los dos|ambos|los 2|ninguno|todos)\b", low_msg)) or (mentions_curp and mentions_nss)
+                if mentions_nss and not mentions_curp and not mentions_both:
+                    state.pending_followup_procedures = []
+                    state.return_to_procedure = "semanas_imss"
+                    state.intent = "nss"
+                    state.procedure_data = {}
+                    return {
+                        "reply": (
+                            "¡No te preocupes! Te ayudo primero con tu Número de Seguridad Social (NSS). "
+                            "Dime tu CURP y tu correo electrónico, o di 'mostrar documento' si tienes algún documento con tu CURP a la mano. "
+                            "Toma en cuenta que al mostrar el documento solo se tomará tu CURP y después tendrás que proporcionar tu correo electrónico."
+                        ),
+                        "detected_intent": "nss",
+                        "required_data": ["curp", "correo"],
+                        "is_fallback": is_offline,
+                        "sources": ["serviciosdigitales.imss.gob.mx"],
+                    }
+                if mentions_curp and not mentions_nss and not mentions_both:
+                    state.pending_followup_procedures = []
+                    state.return_to_procedure = "semanas_imss"
+                    state.status = "collecting_curp_method"
+                    state.intent = "curp"
+                    state.slots = CurpSlots()
+                    state.procedure_data = {}
+                    return {
+                        "reply": (
+                            "¡No te preocupes! Te ayudo primero con tu CURP. "
+                            "Para consultar tu CURP tienes tres opciones: 1. Decirme tu clave CURP si ya la tienes. "
+                            "2. Decir 'tengo mi INE' o 'mostrar documento' para usar la cámara. 3. Dar tus datos personales paso a paso. ¿Cuál opción prefieres?"
+                        ),
+                        "detected_intent": "curp",
+                        "required_data": [],
+                        "is_fallback": is_offline,
+                        "sources": ["gob.mx/curp"],
+                    }
+                pdata["_imss_stage"] = "choosing_missing_help"
+                return {
+                    "reply": (
+                        "No te preocupes, puedo ayudarte a obtener tu CURP y tu Número de Seguridad Social (NSS). "
+                        "¿Con cuál te gustaría que te ayude primero: con tu CURP, con tu NSS, o necesitas ayuda con los dos?"
+                    ),
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["curp", "nss", "correo"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+
+            pdata["_imss_stage"] = "choosing_input_method"
+            return {
+                "reply": (
+                    "¡Perfecto! ¿Cómo prefieres ingresar tus datos? "
+                    "Puedes decir 'mostrar documento' si tienes una constancia de semanas cotizadas anterior u otro documento donde aparezcan tu CURP y tu NSS "
+                    "(recuerda que después de extraerlos igual te pediré tu correo electrónico y tu número celular), "
+                    "o decir 'decir mis datos' para dármelos paso a paso."
+                ),
+                "detected_intent": "semanas_imss",
+                "required_data": ["curp", "nss", "correo", "telefono"],
+                "is_fallback": is_offline,
+                "sources": ["imss.gob.mx"],
+            }
+
+        if imss_stage == "choosing_missing_help" and not has_any_data_now:
+            wants_curp = "curp" in low_msg
+            wants_nss = bool(re.search(r"\b(nss|seguridad social|numero de seguro|número de seguro|seguro)\b", low_msg))
+            wants_both = bool(re.search(r"\b(los dos|ambos|los 2|dos)\b", low_msg)) or (wants_curp and wants_nss)
+            if wants_both:
+                nss_pos = low_msg.find("nss") if "nss" in low_msg else low_msg.find("seguridad")
+                curp_pos = low_msg.find("curp")
+                start_with_nss = (nss_pos != -1 and (curp_pos == -1 or nss_pos < curp_pos)) and bool(
+                    re.search(r"\b(primero|empezar|inicio|iniciar)\b", low_msg)
+                )
+                if start_with_nss:
+                    state.pending_followup_procedures = ["curp"]
+                    state.return_to_procedure = "semanas_imss"
+                    state.intent = "nss"
+                    state.procedure_data = {}
+                    return {
+                        "reply": (
+                            "¡Con gusto! Empezaremos por tu Número de Seguridad Social (NSS) y al terminar pasaremos automáticamente a tu CURP. "
+                            "Para tu NSS, dime tu CURP y tu correo electrónico, o di 'mostrar documento' si tienes algún documento con tu CURP a la mano."
+                        ),
+                        "detected_intent": "nss",
+                        "required_data": ["curp", "correo"],
+                        "is_fallback": is_offline,
+                        "sources": ["serviciosdigitales.imss.gob.mx"],
+                    }
+                state.pending_followup_procedures = ["nss"]
+                state.return_to_procedure = "semanas_imss"
+                state.status = "collecting_curp_method"
+                state.intent = "curp"
+                state.slots = CurpSlots()
+                state.procedure_data = {}
+                return {
+                    "reply": (
+                        "¡Con gusto! Empezaremos por tu CURP y al terminar pasaremos automáticamente a tu Número de Seguridad Social (NSS). "
+                        "Para consultar tu CURP tienes tres opciones: 1. Decirme tu clave CURP si ya la tienes. "
+                        "2. Decir 'tengo mi INE' o 'mostrar documento' para usar la cámara. 3. Dar tus datos personales paso a paso. ¿Cuál opción prefieres?"
+                    ),
+                    "detected_intent": "curp",
+                    "required_data": [],
+                    "is_fallback": is_offline,
+                    "sources": ["gob.mx/curp"],
+                }
+            if wants_curp:
+                state.pending_followup_procedures = []
+                state.return_to_procedure = "semanas_imss"
+                state.status = "collecting_curp_method"
+                state.intent = "curp"
+                state.slots = CurpSlots()
+                state.procedure_data = {}
+                return {
+                    "reply": (
+                        "¡Con gusto te ayudo con tu CURP! Al terminar volveremos a tus Semanas Cotizadas del IMSS. "
+                        "Para consultar tu CURP tienes tres opciones: 1. Decirme tu clave CURP si ya la tienes. "
+                        "2. Decir 'tengo mi INE' o 'mostrar documento' para usar la cámara. 3. Dar tus datos personales paso a paso. ¿Cuál opción prefieres?"
+                    ),
+                    "detected_intent": "curp",
+                    "required_data": [],
+                    "is_fallback": is_offline,
+                    "sources": ["gob.mx/curp"],
+                }
+            if wants_nss:
+                state.pending_followup_procedures = []
+                state.return_to_procedure = "semanas_imss"
+                state.intent = "nss"
+                state.procedure_data = {}
+                return {
+                    "reply": (
+                        "¡Con gusto te ayudo con tu Número de Seguridad Social (NSS)! Al terminar volveremos a tus Semanas Cotizadas del IMSS. "
+                        "Dime tu CURP y tu correo electrónico, o di 'mostrar documento' si tienes algún documento con tu CURP a la mano. "
+                        "Toma en cuenta que al mostrar el documento solo se tomará tu CURP y después tendrás que proporcionar tu correo electrónico."
+                    ),
+                    "detected_intent": "nss",
+                    "required_data": ["curp", "correo"],
+                    "is_fallback": is_offline,
+                    "sources": ["serviciosdigitales.imss.gob.mx"],
+                }
+            return {
+                "reply": "Por favor indícamelo: ¿necesitas ayuda para obtener tu CURP, tu NSS, o los dos?",
+                "detected_intent": "semanas_imss",
+                "required_data": ["curp", "nss", "correo"],
+                "is_fallback": is_offline,
+                "sources": ["imss.gob.mx"],
+            }
+
+        if imss_stage == "choosing_input_method" and not has_any_data_now:
+            wants_dictate = bool(
+                re.search(
+                    r"\b(decir|decirlos|decirlo|dictar|dictarlos|datos|paso a paso|escribir|teclear|por voz|te los digo|te los dicto|los tengo)\b",
+                    low_msg,
+                )
+            )
+            if wants_dictate:
+                pdata["_imss_stage"] = "collecting_data"
+                pdata["_prompted_imss"] = "curp"
+                return {
+                    "reply": "Perfecto, lo haremos paso a paso. Por favor, indícame tu CURP de 18 caracteres.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["curp", "nss", "correo"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            return {
+                "reply": (
+                    "Por favor indícame cómo prefieres ingresar tus datos: "
+                    "di 'mostrar documento' para escanear un documento con tu CURP y NSS "
+                    "(después te pediré tu correo), o di 'decir mis datos' para dármelos paso a paso."
+                ),
+                "detected_intent": "semanas_imss",
+                "required_data": ["curp", "nss", "correo"],
+                "is_fallback": is_offline,
+                "sources": ["imss.gob.mx"],
+            }
+
+        if has_any_data_now or imss_stage in ("awaiting_req_confirm", "choosing_input_method"):
+            pdata["_imss_stage"] = "collecting_data"
+
+        # Confirmación de CURP en Semanas Cotizadas (cuando se ingresa paso a paso)
+        if pdata.get("curp") and not pdata.get("imss_curp_confirmed"):
+            if not pdata.get("_confirming_imss_curp"):
+                pdata["_confirming_imss_curp"] = True
+                return {
+                    "reply": f"Capturé tu CURP como: {pdata['curp']}. ¿Es correcta? Indícame si es correcta o si deseas corregirla.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["confirm_imss_curp"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            decision = evaluate_confirmation(last_msg)
+            if decision is True:
+                pdata["imss_curp_confirmed"] = True
+                pdata.pop("_confirming_imss_curp", None)
+            elif decision is False or any(w in low_msg for w in ["corregir", "cambiar", "mal", "error"]):
+                pdata.pop("curp", None)
+                pdata.pop("_confirming_imss_curp", None)
+                pdata["_prompted_imss"] = "curp"
+                return {
+                    "reply": "De acuerdo, vamos a corregir tu CURP. Por favor vuelve a dictar o escribir tu CURP de 18 caracteres. Si algo no se escribió bien, puedes deletrearlo letra por letra.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["curp"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            else:
+                return {
+                    "reply": f"Eso no corresponde a una confirmación. ¿Es correcta tu CURP ({pdata['curp']})? Indícame si es correcta o si deseas corregirla.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["confirm_imss_curp"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+
+        # Confirmación de NSS en Semanas Cotizadas (cuando se ingresa paso a paso)
+        if pdata.get("nss") and not pdata.get("imss_nss_confirmed"):
+            if not pdata.get("_confirming_imss_nss"):
+                pdata["_confirming_imss_nss"] = True
+                return {
+                    "reply": f"Capturé tu Número de Seguridad Social (NSS) como: {pdata['nss']}. ¿Es correcto? Indícame si es correcto o si deseas corregirlo.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["confirm_imss_nss"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            decision = evaluate_confirmation(last_msg)
+            if decision is True:
+                pdata["imss_nss_confirmed"] = True
+                pdata.pop("_confirming_imss_nss", None)
+            elif decision is False or any(w in low_msg for w in ["corregir", "cambiar", "mal", "error"]):
+                pdata.pop("nss", None)
+                pdata.pop("_confirming_imss_nss", None)
+                pdata["_prompted_imss"] = "nss"
+                return {
+                    "reply": "De acuerdo, vamos a corregir tu NSS. Por favor vuelve a dictar o escribir los 11 dígitos de tu NSS. Si algo no se escribió bien, puedes deletrearlo dígito por dígito.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["nss"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            else:
+                return {
+                    "reply": f"Eso no corresponde a una confirmación. ¿Es correcto tu NSS ({pdata['nss']})? Indícame si es correcto o si deseas corregirlo.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["confirm_imss_nss"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+
+        # Confirmación de correo electrónico en Semanas Cotizadas
+        if pdata.get("correo") and not pdata.get("imss_correo_confirmed"):
+            if not pdata.get("_confirming_imss_correo"):
+                pdata["_confirming_imss_correo"] = True
+                return {
+                    "reply": f"Capturé tu correo electrónico como: {pdata['correo']}. ¿Es correcto? Indícame si es correcto o si deseas corregirlo.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["confirm_imss_correo"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            decision = evaluate_confirmation(last_msg)
+            if decision is True:
+                pdata["imss_correo_confirmed"] = True
+                pdata.pop("_confirming_imss_correo", None)
+            elif decision is False or any(w in low_msg for w in ["corregir", "cambiar", "mal", "error"]):
+                pdata.pop("correo", None)
+                pdata.pop("_confirming_imss_correo", None)
+                pdata["_prompted_imss"] = "correo"
+                return {
+                    "reply": "De acuerdo, vamos a corregir tu correo electrónico. Por favor vuelve a dictar o escribir tu correo. Si algo no se escribió bien, puedes deletrearlo letra por letra.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["correo"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            else:
+                return {
+                    "reply": f"Eso no corresponde a una confirmación. ¿Es correcto tu correo electrónico ({pdata['correo']})? Indícame si es correcto o si deseas corregirlo.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["confirm_imss_correo"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+
+        # Confirmación de número de teléfono celular en Semanas Cotizadas
+        if pdata.get("telefono") and not pdata.get("imss_telefono_confirmed"):
+            if not pdata.get("_confirming_imss_telefono"):
+                pdata["_confirming_imss_telefono"] = True
+                return {
+                    "reply": f"Capturé tu número de teléfono celular como: {pdata['telefono']}. ¿Es correcto? Indícame si es correcto o si deseas corregirlo.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["confirm_imss_telefono"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            decision = evaluate_confirmation(last_msg)
+            if decision is True:
+                pdata["imss_telefono_confirmed"] = True
+                pdata.pop("_confirming_imss_telefono", None)
+            elif decision is False or any(w in low_msg for w in ["corregir", "cambiar", "mal", "error"]):
+                pdata.pop("telefono", None)
+                pdata.pop("_confirming_imss_telefono", None)
+                pdata["_prompted_imss"] = "telefono"
+                return {
+                    "reply": "De acuerdo, vamos a corregir tu número de teléfono celular. Por favor vuelve a dictar o escribir los 10 dígitos de tu celular. Si algo no se escribió bien, puedes deletrearlo dígito por dígito.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["telefono"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+            else:
+                return {
+                    "reply": f"Eso no corresponde a una confirmación. ¿Es correcto tu número de teléfono celular ({pdata['telefono']})? Indícame si es correcto o si deseas corregirlo.",
+                    "detected_intent": "semanas_imss",
+                    "required_data": ["confirm_imss_telefono"],
+                    "is_fallback": is_offline,
+                    "sources": ["imss.gob.mx"],
+                }
+
+        missing = [k for k in ("curp", "nss", "correo", "telefono") if not pdata.get(k)]
         if not missing:
             state.status = "idle"
             payload = {
                 "curp": pdata["curp"],
                 "nss": pdata["nss"],
                 "correo": pdata["correo"],
+                "telefono": pdata["telefono"],
                 "session_id": session_id,
             }
             state.procedure_data = {}
@@ -1919,12 +2402,29 @@ def _handle_other_procedure_turn(
             "curp": "tu CURP de 18 caracteres",
             "nss": "tu Número de Seguridad Social de 11 dígitos, o dime 'no sé mi NSS' para ayudarte a obtenerlo",
             "correo": "tu correo electrónico donde recibirás la constancia",
+            "telefono": "tu número de teléfono celular registrado en el IMSS a 10 dígitos",
         }
-        already_asked = pdata.get("_prompted_imss") == missing[0]
+        already_asked = (not is_camera_doc) and (pdata.get("_prompted_imss") == missing[0])
         pdata["_prompted_imss"] = missing[0]
+        if is_camera_doc and pdata.get("curp") and pdata.get("nss") and missing[0] == "correo":
+            return {
+                "reply": "¡Listo! Ya tomé tu CURP y tu Número de Seguridad Social del documento. Ahora, por favor indícame tu correo electrónico donde recibirás tu constancia.",
+                "detected_intent": "semanas_imss",
+                "required_data": missing,
+                "is_fallback": is_offline,
+                "sources": ["imss.gob.mx"],
+            }
+        if is_camera_doc and (pdata.get("curp") or pdata.get("nss")):
+            return {
+                "reply": f"¡Perfecto! Ya tomé el dato detectado del documento. Para continuar, por favor indícame {prompts[missing[0]]}.",
+                "detected_intent": "semanas_imss",
+                "required_data": missing,
+                "is_fallback": is_offline,
+                "sources": ["imss.gob.mx"],
+            }
         prefix = "Eso no corresponde a lo que te pedí. " if already_asked else "Gracias. "
         return {
-            "reply": f"{prefix}Para continuar con tus Semanas Cotizadas del IMSS, por favor indícame {prompts[missing[0]]}. Si algo no se escribió bien, puedes deletrearlo letra por letra.",
+            "reply": f"{prefix}Para continuar con tus Semanas Cotizadas del IMSS, por favor indícame {prompts[missing[0]]}.",
             "detected_intent": "semanas_imss",
             "required_data": missing,
             "is_fallback": is_offline,
@@ -1932,6 +2432,11 @@ def _handle_other_procedure_turn(
         }
 
     if intent == "nss":
+        # Si la CURP proviene de la cámara ("Datos extraídos de mi ..."), ya fue confirmada en el modal
+        if last_msg.startswith("Datos extraídos de mi") and pdata.get("curp"):
+            pdata["nss_curp_confirmed"] = True
+            pdata.pop("_confirming_nss_curp", None)
+
         email_match = re.search(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+", spelled_email)
         if email_match and not pdata.get("_confirming_nss_curp"):
             if pdata.get("_confirming_nss_correo") and email_match.group(0) != pdata.get("correo"):
@@ -2001,7 +2506,7 @@ def _handle_other_procedure_turn(
                 pdata.pop("_confirming_nss_correo", None)
                 pdata["_prompted_nss"] = "correo"
                 return {
-                    "reply": "De acuerdo, vamos a corregir tu correo. Por favor dime o escribe nuevamente tu correo electrónico.",
+                    "reply": "De acuerdo, vamos a corregir tu correo. Por favor dime o escribe nuevamente tu correo electrónico, o puedes deletrearlo letra por letra (diciendo 'arroba' y 'punto').",
                     "detected_intent": "nss",
                     "required_data": ["correo"],
                     "is_fallback": is_offline,
@@ -2046,7 +2551,7 @@ def _handle_other_procedure_turn(
         pdata["_prompted_nss"] = missing[0]
         prefix = "Eso no corresponde a lo que te pedí. " if already_asked else ""
         return {
-            "reply": f"{prefix}Para tramitar o localizar tu Número de Seguridad Social, por favor indícame {prompts[missing[0]]}. Si algo no se escribió bien, puedes deletrearlo letra por letra.",
+            "reply": f"{prefix}Para tramitar o localizar tu Número de Seguridad Social, por favor indícame {prompts[missing[0]]}.",
             "detected_intent": "nss",
             "required_data": missing,
             "is_fallback": is_offline,

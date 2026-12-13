@@ -18,6 +18,8 @@ from app.models.rpa import (
     LlavePasswordRequest,
     LlaveMxCreateRequest,
     SemanasImssRequest,
+    SemanasImssTokenRequest,
+    SemanasImssReporteRequest,
     NssRequest,
     NssVerificationRequest,
     PasaporteRequest,
@@ -643,14 +645,28 @@ async def tramitar_semanas_imss(payload: SemanasImssRequest) -> RPAResponse:
     try:
         from app.services.rpa.federal_bots import FederalPortalBot
         bot = FederalPortalBot()
-        bot_res = await bot.run_semanas_imss(payload.curp, payload.nss, payload.correo)
+        bot_res = await bot.run_semanas_imss(payload.curp, payload.nss, payload.correo, payload.telefono, session_id=payload.session_id)
         if bot_res.get("success"):
+            if bot_res.get("requires_token"):
+                return RPAResponse(
+                    success=True,
+                    message=bot_res["message"],
+                    procedure="Semanas Cotizadas IMSS",
+                    data={
+                        "nss": payload.nss,
+                        "curp": payload.curp,
+                        "correo_destino": payload.correo,
+                        "telefono": payload.telefono,
+                        "requires_token": True,
+                    },
+                    requires_hitl=True,
+                )
             pdf_file = bot_res.get("pdf_filename")
             return RPAResponse(
                 success=True,
                 message=bot_res["message"],
                 procedure="Semanas Cotizadas IMSS",
-                data={"nss": payload.nss, "curp": payload.curp, "correo_destino": payload.correo},
+                data={"nss": payload.nss, "curp": payload.curp, "correo_destino": payload.correo, "telefono": payload.telefono},
                 download_url=f"/api/v1/rpa/download/{pdf_file}" if pdf_file else None,
                 requires_hitl=False,
             )
@@ -665,10 +681,91 @@ async def tramitar_semanas_imss(payload: SemanasImssRequest) -> RPAResponse:
         requires_hitl=True,
     )
 
+@router.post("/imss/token", response_model=RPAResponse, summary="Ingresar token SMS en Semanas Cotizadas del IMSS")
+async def ingresar_token_semanas_imss(payload: SemanasImssTokenRequest) -> RPAResponse:
+    logger.info(f"Ingresando token SMS en Semanas Cotizadas IMSS (sesión={payload.session_id})")
+    try:
+        from app.services.rpa.federal_bots import FederalPortalBot
+        bot = FederalPortalBot()
+        bot_res = await bot.submit_semanas_imss_token(payload.session_id, payload.token)
+        if bot_res.get("success"):
+            if bot_res.get("requires_token"):
+                return RPAResponse(
+                    success=True,
+                    message=bot_res["message"],
+                    procedure="Semanas Cotizadas IMSS",
+                    data={"requires_token": True, "token_error": bool(bot_res.get("token_error"))},
+                    requires_hitl=True,
+                )
+            if bot_res.get("requires_report_type"):
+                return RPAResponse(
+                    success=True,
+                    message=bot_res["message"],
+                    procedure="Semanas Cotizadas IMSS",
+                    data={"requires_report_type": True},
+                    requires_hitl=True,
+                )
+            pdf_file = bot_res.get("pdf_filename")
+            return RPAResponse(
+                success=True,
+                message=bot_res["message"],
+                procedure="Semanas Cotizadas IMSS",
+                data={"token_validado": True},
+                download_url=f"/api/v1/rpa/download/{pdf_file}" if pdf_file else None,
+                requires_hitl=False,
+            )
+        return RPAResponse(
+            success=False,
+            message=bot_res.get("error", "No se pudo ingresar el token en el portal del IMSS."),
+            procedure="Semanas Cotizadas IMSS",
+            requires_hitl=True,
+        )
+    except Exception as e:
+        logger.warning(f"Error al ingresar token IMSS: {e}")
+        return RPAResponse(
+            success=False,
+            message="No se pudo enviar el número al portal del IMSS. Intenta nuevamente.",
+            procedure="Semanas Cotizadas IMSS",
+            requires_hitl=True,
+        )
+
+@router.post("/imss/reporte", response_model=RPAResponse, summary="Seleccionar reporte simple o detallado en Semanas Cotizadas IMSS")
+async def seleccionar_reporte_semanas_imss(payload: SemanasImssReporteRequest) -> RPAResponse:
+    logger.info(f"Seleccionando reporte '{payload.reporte_tipo}' en Semanas Cotizadas IMSS (sesión={payload.session_id})")
+    try:
+        from app.services.rpa.federal_bots import FederalPortalBot
+        bot = FederalPortalBot()
+        bot_res = await bot.select_semanas_imss_reporte(payload.session_id, payload.reporte_tipo)
+        if bot_res.get("success"):
+            pdf_file = bot_res.get("pdf_filename")
+            return RPAResponse(
+                success=True,
+                message=bot_res["message"],
+                procedure="Semanas Cotizadas IMSS",
+                data={"reporte_tipo": payload.reporte_tipo},
+                download_url=f"/api/v1/rpa/download/{pdf_file}" if pdf_file else None,
+                requires_hitl=False,
+            )
+        return RPAResponse(
+            success=False,
+            message=bot_res.get("error", "No se pudo seleccionar el tipo de reporte en el portal del IMSS."),
+            procedure="Semanas Cotizadas IMSS",
+            requires_hitl=True,
+        )
+    except Exception as e:
+        logger.warning(f"Error al seleccionar reporte IMSS: {e}")
+        return RPAResponse(
+            success=False,
+            message="No se pudo continuar con la selección del reporte en el portal del IMSS.",
+            procedure="Semanas Cotizadas IMSS",
+            requires_hitl=True,
+        )
+
 
 @router.post("/nss", response_model=RPAResponse, summary="Asignación o localización de Número de Seguridad Social (NSS)")
 async def tramitar_nss(payload: NssRequest) -> RPAResponse:
     logger.info(f"Solicitud de NSS IMSS para CURP {payload.curp} a correo {payload.correo}")
+    err_detail = None
     try:
         from app.services.rpa.federal_bots import FederalPortalBot
         bot = FederalPortalBot()
@@ -687,12 +784,14 @@ async def tramitar_nss(payload: NssRequest) -> RPAResponse:
                 download_url=f"/api/v1/rpa/download/{pdf_file}" if pdf_file else None,
                 requires_hitl=False,
             )
+        err_detail = bot_res.get("error")
     except Exception as e:
         logger.warning(f"FederalPortalBot NSS falló ({e}).")
+        err_detail = str(e)
 
     return RPAResponse(
         success=False,
-        message="No se pudo completar la conexión con el portal de asignación de NSS del IMSS.",
+        message=err_detail or "No se pudo completar la conexión con el portal de asignación de NSS del IMSS.",
         procedure="Número de Seguridad Social (NSS)",
         data={"curp": payload.curp, "correo_destino": payload.correo},
         requires_hitl=True,

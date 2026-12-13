@@ -46,6 +46,7 @@ async def chat_query(payload: ChatRequest):
             action=result.get("action"),
             rpa_endpoint=result.get("rpa_endpoint"),
             rpa_payload=result.get("rpa_payload"),
+            post_rpa_command=result.get("post_rpa_command"),
         )
     except Exception as e:
         logger.error(f"Error crítico en chat_query: {str(e)}")
