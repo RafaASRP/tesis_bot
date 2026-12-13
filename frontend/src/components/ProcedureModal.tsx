@@ -48,11 +48,8 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
   const [rfcCaptchaGuideShown, setRfcCaptchaGuideShown] = useState(false);
   const [llaveCurpGuideShown, setLlaveCurpGuideShown] = useState(false);
   const [llaveFinalGuideShown, setLlaveFinalGuideShown] = useState(false);
-  const [paymentCaptchaGuideShown, setPaymentCaptchaGuideShown] = useState(false);
   const [guideMode, setGuideMode] = useState<'curp' | 'acta_login' | 'acta_privacy' | 'acta_rfc_captcha' | 'acta_payment_captcha' | 'llave_curp_captcha' | 'llave_final_captcha' | 'nss_captcha' | 'imss_captcha' | 'imss_constancia_captcha' | null>(null);
   const [guideCountdown, setGuideCountdown] = useState<number | null>(null);
-  const [nssLinkInput, setNssLinkInput] = useState('');
-  const [isDownloadingNss, setIsDownloadingNss] = useState(false);
   const [nssGuideStep, setNssGuideStep] = useState<1 | 2 | 3>(1);
   const [needsImssToken, setNeedsImssToken] = useState(false);
   const [imssTokenInput, setImssTokenInput] = useState('');
@@ -181,12 +178,9 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       setRfcCaptchaGuideShown(false);
       setLlaveCurpGuideShown(false);
       setLlaveFinalGuideShown(false);
-      setPaymentCaptchaGuideShown(false);
       setGuideMode(null);
       setGuideCountdown(null);
-      setNssLinkInput('');
       setNssGuideStep(1);
-      setIsDownloadingNss(false);
       setLlaveCurpInput('');
       setLlaveCurpConfirmStep(false);
       setLlaveDomStep('pais');
@@ -396,26 +390,6 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     }
   };
 
-  const handleFetchNssFromLink = async () => {
-    if (!nssLinkInput.trim()) return;
-    setIsDownloadingNss(true);
-    try {
-      const res = await executeRPAProcedure('/rpa/nss/descargar', {
-        verification_url: nssLinkInput.trim(),
-      });
-      setRpaResult(res);
-      if (!res.success) {
-        setErrorMsg(res.message);
-        setCurrentState('error');
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Error procesando la liga del correo.');
-      setCurrentState('error');
-    } finally {
-      setIsDownloadingNss(false);
-    }
-  };
-
   const getWebmailUrl = (email?: unknown): string | null => {
     if (typeof email !== 'string') return null;
     const low = email.toLowerCase();
@@ -458,7 +432,6 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     window.open(targetWebmail, '_blank', 'noopener,noreferrer');
   };
 
-  const webmailUrl = getWebmailUrl(rpaResult?.data?.correo_destino);
   const needsEmailVerification = Boolean(rpaResult?.data?.email_verification_required);
   const nextActaStep = rpaResult?.data?.next_step as string | undefined;
   const actaDatos = (rpaResult?.data?.acta_datos as Record<string, string> | undefined) || null;
