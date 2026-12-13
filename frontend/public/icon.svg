@@ -1,5 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
-  <rect width="192" height="192" fill="#0B231E"/>
-  <circle cx="96" cy="70" r="24" fill="#9D2449"/>
-  <path d="M46 150c0-25 20-40 50-40s50 15 50 40v10H46v-10z" fill="#FAFAFA"/>
+<svg viewBox="0 0 200 200" width="512" height="512" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="avatar-clip"><circle cx="100" cy="100" r="95" /></clipPath>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#f1f5f9" />
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" fill="#8A1538" rx="36" />
+  <circle cx="100" cy="100" r="92" fill="url(#bg-grad)" stroke="#e2e8f0" stroke-width="4" />
+  <g clip-path="url(#avatar-clip)">
+    <path d="M 130 220 C 130 140 140 100 100 65" fill="none" stroke="#8A1538" stroke-width="36" stroke-linecap="round" />
+    <circle cx="100" cy="65" r="28" fill="#8A1538" />
+    <path d="M 120 45 Q 150 40 145 75" fill="none" stroke="#8A1538" stroke-width="8" stroke-linecap="round" />
+    <path d="M 80 55 L 10 65 L 80 70 Z" fill="#D4AF37" />
+    <path d="M 80 70 L 20 78 L 80 82 Z" fill="#D4AF37" />
+    <circle cx="90" cy="58" r="7" fill="#FFFFFF" />
+    <circle cx="88" cy="58" r="3.5" fill="#000000" />
+  </g>
 </svg>
