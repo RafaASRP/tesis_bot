@@ -1813,6 +1813,15 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     voiceTargetField, actaPoblacion, actaRfc, nssGuideStep, sttSupported,
   ]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const toggleVoiceForField = (field: 'confirm' | 'poblacion' | 'rfc') => {
@@ -2129,9 +2138,9 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-status-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/75 p-4 backdrop-blur-md overflow-y-auto overscroll-contain animate-fadeIn"
     >
-      <div className={`w-full ${currentState === 'pre_guide' && guideMode === 'curp' ? 'max-w-2xl' : 'max-w-lg'} rounded-3xl bg-white p-6 md:p-8 shadow-2xl border border-slate-200`}>
+      <div className={`my-auto w-full ${currentState === 'pre_guide' && guideMode === 'curp' ? 'max-w-2xl' : 'max-w-lg'} max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl bg-white p-6 md:p-8 shadow-2xl border border-slate-200`}>
         {/* Cabecera Institucional */}
         <div className="border-b border-slate-200 pb-4 text-center">
           <span className="inline-block rounded-full bg-[#8A1538]/10 px-4 py-1 text-xs font-bold text-[#8A1538] uppercase tracking-wider">

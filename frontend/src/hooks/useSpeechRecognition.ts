@@ -50,10 +50,13 @@ export function useSpeechRecognition() {
       const SpeechRecognitionAPI = clientWindow.SpeechRecognition || clientWindow.webkitSpeechRecognition;
       if (SpeechRecognitionAPI) {
         setSupported(true);
+        const isIOS =
+          /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
         const recognition = new SpeechRecognitionAPI();
-        recognition.continuous = true;
+        recognition.continuous = !isIOS;
         recognition.interimResults = true;
-        recognition.maxAlternatives = 5;
+        recognition.maxAlternatives = isIOS ? 1 : 5;
         recognition.lang = 'es-MX';
 
         recognition.onstart = () => {

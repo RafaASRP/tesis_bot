@@ -600,6 +600,15 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
     };
   }, [isOpen, isListening, transcript, extractedData, handleRetakePhoto, handleUseExtracted]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   return (
@@ -607,9 +616,9 @@ export const ExperimentalCameraOCR: React.FC<ExperimentalCameraOCRProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Captura experimental de documento por fotografía"
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-4 backdrop-blur-md overflow-y-auto"
+      className="fixed inset-0 z-[100] flex items-start sm:items-center justify-center bg-black/85 p-4 backdrop-blur-md overflow-y-auto overscroll-contain"
     >
-      <div className="w-full max-w-xl rounded-3xl bg-white p-6 md:p-8 shadow-2xl border border-slate-200">
+      <div className="my-auto w-full max-w-xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl bg-white p-6 md:p-8 shadow-2xl border border-slate-200">
         <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-4">
           <span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-black text-amber-900 uppercase tracking-wider">
             Versión de Prueba (Experimental)
