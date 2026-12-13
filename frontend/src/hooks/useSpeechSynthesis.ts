@@ -31,13 +31,6 @@ export const useSpeechSynthesis = () => {
     const runSpeak = () => {
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = "es-MX";
-      const voices = window.speechSynthesis.getVoices();
-      const esVoice =
-        voices.find((v) => /es[-_]MX/i.test(v.lang)) ||
-        voices.find((v) => /^es/i.test(v.lang));
-      if (esVoice) {
-        utterance.voice = esVoice;
-      }
       // Modulación estricta a 0.85x para accesibilidad cognitiva de adultos mayores
       utterance.rate = 0.85;
       utterance.pitch = 1.0;
