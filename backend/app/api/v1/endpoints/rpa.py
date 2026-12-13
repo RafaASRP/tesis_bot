@@ -1014,7 +1014,10 @@ async def remote_scroll(payload: _RemoteScrollReq) -> dict[str, Any]:
     if not page or page.is_closed():
         return {"ok": False}
     try:
+        vp = page.viewport_size or {"width": 1280, "height": 800}
+        await page.mouse.move(vp["width"] / 2, vp["height"] / 2)
         await page.mouse.wheel(0, payload.delta_y)
+        await page.evaluate("(dy) => window.scrollBy({ top: dy, behavior: 'instant' })", payload.delta_y)
         return {"ok": True}
     except Exception as e:
         return {"ok": False, "error": str(e)}

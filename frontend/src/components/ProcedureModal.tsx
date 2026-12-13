@@ -62,6 +62,8 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
   const [remoteTextInput, setRemoteTextInput] = useState('');
   const remoteTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const remoteWheelTimerRef = useRef<number>(0);
+  const remoteWheelAccumRef = useRef<number>(0);
+  const remoteContainerRef = useRef<HTMLDivElement | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [llaveCurpInput, setLlaveCurpInput] = useState('');
   const [llaveCurpConfirmStep, setLlaveCurpConfirmStep] = useState(false);
@@ -373,14 +375,6 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
     await sendRemoteClickAt(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
   };
 
-  const handleRemoteImageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const now = Date.now();
-    if (now - remoteWheelTimerRef.current < 140) return;
-    remoteWheelTimerRef.current = now;
-    void handleRemoteScroll(e.deltaY);
-  };
-
   const handleRemoteTouchStart = (e: React.TouchEvent<HTMLImageElement>) => {
     if (e.touches.length === 1) {
       remoteTouchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
@@ -444,6 +438,28 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
       // Ignorar
     }
   };
+
+  useEffect(() => {
+    const el = remoteContainerRef.current;
+    if (!el || !remoteViewImage || currentState !== 'connecting') return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      remoteWheelAccumRef.current += e.deltaY;
+      const now = Date.now();
+      if (now - remoteWheelTimerRef.current < 130) return;
+      remoteWheelTimerRef.current = now;
+      const raw = remoteWheelAccumRef.current;
+      remoteWheelAccumRef.current = 0;
+      if (Math.abs(raw) < 4) return;
+      const scaled = raw > 0 ? Math.max(180, raw) : Math.min(-180, raw);
+      void handleRemoteScroll(scaled);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [remoteViewImage, currentState]);
 
   const handleRetry = () => {
     setErrorMsg('');
@@ -2804,7 +2820,7 @@ export const ProcedureModal: React.FC<ProcedureModalProps> = ({
                 Portal oficial en vivo: toca o haz clic directamente en el captcha o botón que necesites
               </p>
               <div
-                onWheel={handleRemoteImageWheel}
+                ref={remoteContainerRef}
                 className="overflow-hidden rounded-2xl border-2 border-[#8A1538]/40 bg-slate-100 shadow-md"
               >
                 <img
